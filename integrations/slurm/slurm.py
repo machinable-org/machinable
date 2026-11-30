@@ -88,7 +88,7 @@ class Slurm(Execution):
                 time.sleep(self.config.throttle)
 
     def on_before_dispatch(self):
-        if self.config.confirm and not self.config.dry:
+        if self.config.confirm and not self.config.dry and _interactive():
             return confirm(self)
 
     def on_compute_default_resources(self, executable):
@@ -599,6 +599,17 @@ class Slurm(Execution):
 def yes_or_no() -> bool:
     choice = input().lower()
     return {"": True, "yes": True, "y": True, "no": False, "n": False}[choice]
+
+
+def _interactive() -> bool:
+    """Whether standard input is a terminal someone can answer the prompt on."""
+    stdin = sys.stdin
+    if stdin is None:
+        return False
+    try:
+        return stdin.isatty()
+    except (AttributeError, ValueError):  # replaced or closed
+        return False
 
 
 def confirm(execution: Execution) -> bool:

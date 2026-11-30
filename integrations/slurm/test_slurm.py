@@ -12,6 +12,7 @@ from machinable import Execution, Index, Interface, Project, Storage
 
 class SlurmInterface(Interface):
     """Dummy slurm payload."""
+
     class Config(BaseModel):
         ranks: int = 1
         nodes: int = 1
@@ -294,3 +295,41 @@ def test_node_local_staging_composes_with_a_transport(tmp_path, monkeypatch):
     # nothing anywhere names the submitting machine
     assert str(tmp_path) not in script
     assert str(tmp_path) not in payload
+
+
+def test_confirm_asks_only_on_a_terminal(tmp_path, monkeypatch):
+    import builtins
+    import io
+    import sys
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    with (
+        Storage(str(tmp_path)),
+        Index({"database": str(tmp_path / "index.sqlite")}),
+        Project(os.path.dirname(__file__)),
+    ):
+        execution = Execution.make("slurm", {"confirm": True})
+        execution.add(SlurmInterface())
+
+        def no_input(*args):
+            raise AssertionError("asked without a terminal")
+
+        # no terminal: piped, closed, or none at all
+        monkeypatch.setattr(builtins, "input", no_input)
+        for stdin in (io.StringIO(""), None):
+            monkeypatch.setattr(sys, "stdin", stdin)
+            assert execution.on_before_dispatch() is None
+        closed = io.StringIO("")
+        closed.close()
+        monkeypatch.setattr(sys, "stdin", closed)
+        assert execution.on_before_dispatch() is None
+
+        # a terminal: it asks, and the answer decides
+        monkeypatch.setattr(sys, "stdin", Tty())
+        monkeypatch.setattr(builtins, "input", lambda *args: "n")
+        assert execution.on_before_dispatch() is False
+        monkeypatch.setattr(builtins, "input", lambda *args: "")
+        assert execution.on_before_dispatch() is True
