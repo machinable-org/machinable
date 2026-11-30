@@ -13,7 +13,8 @@ Contents:
 - ``roots.json``: project-root derivation vectors (directory name → root
                             identity_key, predicate_key and record id, the same
                             with or without a project provider)
-- ``tracker.json``: run-status state-machine vectors (markers + now → state)
+- ``tracker.json``: run-status state-machine vectors (markers + now → state;
+  a failed run's vector carries its ``failure.json``)
 - ``claims.json``: claim-state vectors (claim file + claimed run's markers +
                             now → unclaimed | held | stale)
 - ``protocol.json``: claim-protocol sequences (look and operation outcomes →
@@ -342,7 +343,108 @@ def tracker_vectors() -> list[dict]:
             "now": "2026-01-01T12:03:00+00:00",
             "expect": "finished",
         },
+        *_failure_vectors(t),
     ]
+
+
+def _failure_vectors(t: str) -> list[dict]:
+    """``failed_at`` vectors: a failed run reads as failed at once, not died."""
+    base = {
+        "dispatched_at": t.format(s=0),
+        "started_at": t.format(s=1),
+        "heartbeat_at": t.format(s=16),
+    }
+    messages = {
+        "error": "ValueError: loss is nan",
+        "cancelled": "ExecutionInterrupted: cancelled",
+        "timeout": "DUE TO TIME LIMIT",
+        "out_of_memory": "MemoryError",
+        "preempted": "DUE TO PREEMPTION",
+    }
+    vectors: list[dict] = []
+    for reason, message in messages.items():
+        vectors.append(
+            {
+                # failed with its heartbeat still fresh: failed, not live
+                "markers": {**base, "failed_at": t.format(s=20)},
+                "failure": {
+                    "reason": reason,
+                    "message": message,
+                    "at": t.format(s=20),
+                },
+                "now": t.format(s=30),
+                "expect": "failed",
+            }
+        )
+    failure = {"reason": "error", "message": "ValueError: loss is nan"}
+    vectors += [
+        {
+            # long after: still failed, never died
+            "markers": {**base, "failed_at": t.format(s=20)},
+            "failure": {**failure, "at": t.format(s=20)},
+            "now": "2026-01-02T12:00:00+00:00",
+            "expect": "failed",
+        },
+        {
+            # resumed after the failure, beating: live again
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "resumed_at": t.format(s=40),
+                "heartbeat_at": t.format(s=45),
+            },
+            "failure": {**failure, "at": t.format(s=20)},
+            "now": t.format(s=50),
+            "expect": "live",
+        },
+        {
+            # resumed after the failure, then went quiet: died
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "resumed_at": t.format(s=40),
+                "heartbeat_at": t.format(s=40),
+            },
+            "failure": {**failure, "at": t.format(s=20)},
+            "now": "2026-01-01T12:05:00+00:00",
+            "expect": "died",
+        },
+        {
+            # resumed and failed again: the rewritten failed_at is current
+            "markers": {
+                **base,
+                "resumed_at": t.format(s=40),
+                "failed_at": t.format(s=50),
+            },
+            "failure": {**failure, "at": t.format(s=50)},
+            "now": t.format(s=55),
+            "expect": "failed",
+        },
+        {
+            # a finish wins over a failure
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "resumed_at": t.format(s=40),
+                "finished_at": t.format(s=50),
+            },
+            "failure": {**failure, "at": t.format(s=20)},
+            "now": t.format(s=55),
+            "expect": "finished",
+        },
+        {
+            # an abandoned run reads as died, failed or not
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "abandoned_at": t.format(s=25),
+            },
+            "failure": {**failure, "at": t.format(s=20)},
+            "now": t.format(s=30),
+            "expect": "died",
+        },
+    ]
+    return vectors
 
 
 def _claim(record_id: str = "RunClaimd001", state: str = "held", **fields) -> dict:
@@ -1313,6 +1415,7 @@ def _behavior_requests() -> list[dict]:
 
 def generate(directory: str) -> dict:
     """Generate the corpus into ``directory`` (wiping a prior generation)."""
+    from machinable.execution import FAILURE_REASONS
     from machinable.index import Index
 
     directory = os.path.abspath(directory)
@@ -1331,7 +1434,11 @@ def generate(directory: str) -> dict:
     save_file([directory, "roots.json"], {"vectors": root_vectors()})
     save_file(
         [directory, "tracker.json"],
-        {"window_seconds": 90, "vectors": tracker_vectors()},
+        {
+            "window_seconds": 90,
+            "failure_reasons": list(FAILURE_REASONS),
+            "vectors": tracker_vectors(),
+        },
     )
     save_file(
         [directory, "claims.json"],

@@ -60,6 +60,7 @@ _allowed_status = [
     "finished",
     "resumed",
     "abandoned",
+    "failed",
 ]
 
 
@@ -69,8 +70,12 @@ def _assert_allowed(status: str):
 
 
 StatusType = Literal[
-    "dispatched", "started", "heartbeat", "finished", "resumed", "abandoned"
+    "dispatched", "started", "heartbeat", "finished", "resumed", "abandoned", "failed"
 ]
+
+# ``{reason, message, at}``
+FAILURE_FILE = "failure.json"
+FAILURE_REASONS = ("error", "cancelled", "timeout", "out_of_memory", "preempted")
 
 # Cadence at which a running payload writes its heartbeat marker
 HEARTBEAT_INTERVAL = 15.0
@@ -101,6 +106,33 @@ def heartbeat_window() -> float:
 def heartbeat_interval() -> float:
     """The cadence of the heartbeat marker in seconds."""
     return min(HEARTBEAT_INTERVAL, heartbeat_window() / 6)
+
+
+def failure_is_current(
+    failed_at: DatetimeType | None,
+    started_at: DatetimeType | None,
+    resumed_at: DatetimeType | None,
+) -> bool:
+    """Whether ``failed_at`` is how the run's latest attempt ended."""
+    if failed_at is None:
+        return False
+    latest = max((t for t in (started_at, resumed_at) if t is not None), default=None)
+    return latest is None or failed_at >= latest
+
+
+def failure_reason(exception: BaseException) -> str:
+    """The ``failure.json`` reason for an exception the payload raised."""
+    if isinstance(exception, (ExecutionInterrupted, KeyboardInterrupt)):
+        return "cancelled"
+    if isinstance(exception, MemoryError):
+        return "out_of_memory"
+    return "error"
+
+
+def failure_message(exception: BaseException) -> str:
+    """The error's last line, as ``traceback`` prints it (``Type: message``)."""
+    lines = traceback.format_exception_only(type(exception), exception)
+    return lines[-1].strip() if lines else type(exception).__name__
 
 
 def heartbeat_is_fresh(heartbeat: DatetimeType | None, window: float) -> bool:
@@ -135,6 +167,7 @@ class ExecutionStatus:
     heartbeat_at: DatetimeType | None = None
     finished_at: DatetimeType | None = None
     abandoned_at: DatetimeType | None = None
+    failed_at: DatetimeType | None = None
     window: float = DEFAULT_HEARTBEAT_WINDOW
 
     @property
@@ -163,9 +196,16 @@ class ExecutionStatus:
         return self.abandoned_at is not None
 
     @property
-    def is_active(self) -> bool:
-        """True while the heartbeat is recent and the run unfinished."""
+    def is_failed(self) -> bool:
+        """True when the run's latest attempt ended in a failure."""
         if self.is_finished or self.is_abandoned:
+            return False
+        return failure_is_current(self.failed_at, self.started_at, self.resumed_at)
+
+    @property
+    def is_active(self) -> bool:
+        """True while the heartbeat is recent and the run neither ended nor failed."""
+        if self.is_finished or self.is_abandoned or self.is_failed:
             return False
         return heartbeat_is_fresh(self.heartbeat_at, self.window)
 
@@ -185,6 +225,7 @@ class ExecutionStatus:
             and not self.is_started
             and not self.is_finished
             and not self.is_abandoned
+            and not self.is_failed
         )
 
     @property
@@ -1121,11 +1162,20 @@ class Execution(Interface):
             interface.on_after_dispatch(success=True)
 
         except BaseException as _ex:
+            _stop_beat()
             # Ensure drain task unblocks on failure.
             if interface._emit_queue is not None and interface._emit_loop is not None:
                 interface._emit_loop.call_soon_threadsafe(
                     interface._emit_queue.put_nowait, None
                 )
+            if writes_meta_data:
+                try:
+                    self.mark_failed(failure_reason(_ex), failure_message(_ex))
+                except Exception as ex:  # noqa: BLE001
+                    warnings.warn(
+                        f"Writing the failure marker of {self.uuid} failed: {ex}",
+                        stacklevel=2,
+                    )
             interface.on_failure(exception=_ex)
             interface.on_finish(success=False)
             interface.on_after_dispatch(success=False)
@@ -1408,6 +1458,38 @@ class Execution(Interface):
         except KeyboardInterrupt:
             pass
 
+    def mark_failed(
+        self,
+        reason: str = "error",
+        message: str = "",
+        timestamp: TimestampType | None = None,
+    ) -> TimestampType:
+        """Record ``failure.json``, then ``failed_at``."""
+        if reason not in FAILURE_REASONS:
+            raise ValueError(
+                f"Invalid failure reason '{reason}'; must be one of {FAILURE_REASONS}"
+            )
+        if timestamp is None:
+            timestamp = arrow.now()
+        # the details first, so a reader that sees the marker sees them
+        save_file(
+            self.local_directory(FAILURE_FILE),
+            {"reason": reason, "message": message, "at": str(timestamp)},
+        )
+        return self.update_status(status="failed", timestamp=timestamp)
+
+    def failure(self) -> dict | None:
+        """``failure.json`` (``reason``, ``message``, ``at``) of the latest failure.
+
+        ``None`` when the run never failed. It stays after a resume; whether the
+        failure is current is :meth:`is_failed`.
+        """
+        if not self.is_mounted():
+            return None
+        self.refresh_status()
+        value = self.load_file(FAILURE_FILE, default=None)
+        return value if isinstance(value, dict) else None
+
     def update_status(
         self,
         status: StatusType = "heartbeat",
@@ -1415,7 +1497,8 @@ class Execution(Interface):
     ) -> TimestampType:
         """Write a status marker.
 
-        One of ``dispatched``/``started``/``heartbeat``/``finished``/``resumed``.
+        One of ``dispatched``/``started``/``heartbeat``/``finished``/``resumed``/
+        ``abandoned``/``failed``.
         """
         _assert_allowed(status)
 
@@ -1457,7 +1540,10 @@ class Execution(Interface):
             if now - getattr(self, "_last_beat_through", 0.0) < heartbeat_window() / 2:
                 return
             self._last_beat_through = now
-        home.write_through(uuid, self.local_directory(), [f"{status}_at", "updated_at"])
+        files = [f"{status}_at", "updated_at"]
+        if status == "failed":
+            files.insert(0, FAILURE_FILE)
+        home.write_through(uuid, self.local_directory(), files)
 
     def refresh_status(self, force: bool = False) -> bool:
         """Bring this run's status from its remote home, if it runs elsewhere.
@@ -1517,9 +1603,17 @@ class Execution(Interface):
             path = os.path.join(directory, name)
             local = load_file(path, default=None)
             if local is not None and not (
-                name == "heartbeat_at" and is_later(value, str(local))
+                name in ("heartbeat_at", "failed_at") and is_later(value, str(local))
             ):
                 continue
+            if name == "failed_at":
+                try:
+                    failure = home.read_bytes(location, FAILURE_FILE)
+                except Exception:  # noqa: BLE001
+                    failure = None
+                if failure is not None:
+                    with open(os.path.join(directory, FAILURE_FILE), "wb") as f:
+                        f.write(failure)
             save_file(path, value)
             changed = True
         return changed
@@ -1578,6 +1672,7 @@ class Execution(Interface):
             heartbeat_at=_read("heartbeat"),
             finished_at=_read("finished"),
             abandoned_at=_read("abandoned"),
+            failed_at=_read("failed"),
             window=heartbeat_window(),
         )
 
@@ -1621,6 +1716,20 @@ class Execution(Interface):
         """True if another dispatcher took over this run's claim."""
         return bool(self.abandoned_at())
 
+    def failed_at(self) -> DatetimeType | None:
+        """When the run last failed, if it did (see :meth:`is_failed`)."""
+        if not self.is_mounted():
+            return None
+        return self.retrieve_status("failed")
+
+    def is_failed(self) -> bool:
+        """True if the run's latest attempt ended in a failure."""
+        if self.is_finished() or self.is_abandoned():
+            return False
+        return failure_is_current(
+            self.failed_at(), self.started_at(), self.resumed_at()
+        )
+
     def is_finished(self):
         """True if finishing time has been written."""
         return bool(self.finished_at())
@@ -1640,6 +1749,7 @@ class Execution(Interface):
             and not self.is_started()
             and not self.is_finished()
             and not self.is_abandoned()
+            and not self.is_failed()
         )
 
     def is_resumed(self):
@@ -1647,8 +1757,8 @@ class Execution(Interface):
         return bool(self.resumed_at())
 
     def is_active(self):
-        """True if not finished and the heartbeat is within the liveness window."""
-        if self.is_finished() or self.is_abandoned():
+        """True if not ended or failed and the heartbeat is fresh."""
+        if self.is_finished() or self.is_abandoned() or self.is_failed():
             return False
 
         return heartbeat_is_fresh(self.heartbeat_at(), heartbeat_window())

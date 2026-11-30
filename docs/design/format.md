@@ -36,6 +36,7 @@ A record directory is self-describing:
 | `updated_at` | per-record sync marker |
 | `dispatched/started/heartbeat/finished/resumed_at` | run-status markers (executions) |
 | `abandoned_at` | the run's claim was taken over (executions; see [Claims](#claims)) |
+| `failed_at`, `failure.json` | the run's latest attempt failed, and how (executions; see [Failure](#failure)) |
 | `related/metadata.jsonl` | the edge log |
 | `results.json`, `results/` | the record's declared results (see [Results](#results)) |
 | everything else | the record's artifact namespace |
@@ -95,14 +96,15 @@ without them. `related/metadata.jsonl` is the only edge representation.
 ### Status markers and the run state machine
 
 Run status is plain-text ISO-8601 markers, written by the real dispatch code wherever
-the payload runs. Four markers give a complete, server-free state machine:
+the payload runs. These markers give a complete, server-free state machine:
 
 | Markers present | State |
 |---|---|
 | `dispatched_at` only | **pending** (submitted; payload not yet running) |
 | + `started_at`, fresh `heartbeat_at` | **live** |
 | + `started_at`, stale heartbeat, no `finished_at` | **died mid-run** |
-| `finished_at` | **terminal** (success *or* failure; the result carries which) |
+| + a current `failed_at` (see [Failure](#failure)) | **failed** |
+| `finished_at` | **finished** (terminal; written on success only) |
 
 `dispatched_at` exists because scheduler handoff (Slurm, queues) has a genuine
 "submitted but not started" window; without it a queued job is indistinguishable from an
@@ -133,6 +135,38 @@ the run's [claim](#claims) after its heartbeat went stale. An abandoned run read
 died whatever its other markers say (a fresh heartbeat or a pending `dispatched_at`
 included), and it is never resumed. The one exception is `finished_at`: a finish that
 raced the takeover wins, and the run reads as terminal.
+
+### Failure
+
+A run whose payload raises writes `failure.json`, then `failed_at`, before it releases its
+claim, so a reader that sees the marker sees the details. `failure.json` is
+`{"reason", "message", "at"}`: `at` equals `failed_at`, `message` is the exception as the
+last entry of a traceback prints it (`ValueError: loss is nan`), and `reason` is one of
+
+| Reason | Written when |
+|---|---|
+| `error` | the payload raised |
+| `cancelled` | the run was stopped: its `cancelled` marker, an interrupt |
+| `out_of_memory` | the payload ran out of memory, or its scheduler killed it for that |
+| `timeout` | its scheduler ended it at a time limit |
+| `preempted` | its scheduler preempted it |
+
+The last three, and `cancelled` of a run that never started, come from an execution that
+learns how a run it cannot reach ended (from its scheduler, after the job left the
+queue), not from the payload. A reader shows an unknown reason as it is.
+
+A failed run stays resumable: a dispatch after a failure continues the same run-record,
+as before this marker existed, and writes `resumed_at`. So a failure is **current** when
+`failed_at` is at or after the latest of `started_at` and `resumed_at` (the last line of
+`resumed_at`, which holds one line per resume). A current failure reads as **failed**
+whatever the heartbeat says (the payload's last beat may still be fresh), and a failed run
+never reads as died. A resumed run's state is its heartbeat's again until it finishes or
+fails anew, which rewrites both files; `failure.json` of a superseded failure stays as a
+record of it. `finished_at` wins over a failure, and an abandoned run reads as died, as
+above.
+
+Before this marker a failed run read as live until its heartbeat went stale and as died
+after; stores written then carry no `failed_at`, and their failed runs still read so.
 
 ## Claims
 
@@ -234,8 +268,9 @@ For one interface, a dispatcher:
    the claim as it reads now, and only if it still names this run. Losing means a waiter
    took over a claim it judged stale; the release is dropped and the run's result stands
    (finished wins over the takeover's run, which finds it finished at its next look). A
-   run that fails writes no `finished_at` and releases all the same, so the next
-   dispatcher runs it again, as a dispatch after a failure always has.
+   run that fails writes no `finished_at` but `failed_at` (see [Failure](#failure)) and
+   releases all the same, so the next dispatcher runs it again, as a dispatch after a
+   failure always has.
 
 Decisions are a pure function of what a look observed and what an operation reported; the
 corpus pins them as sequences.

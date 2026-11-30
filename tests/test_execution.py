@@ -391,3 +391,85 @@ def test_heartbeat_survives_a_write_slower_than_the_interval(tmp_storage, monkey
     # silent after the first overlap
     assert len(beats) >= 4, beats
     assert beats[-1] - beats[0] > 0.5
+
+
+def test_failed_run_writes_failure_marker(tmp_storage):
+    import arrow
+
+    from machinable.execution import FAILURE_FILE
+
+    class Boom(Interface):
+        def __call__(self):
+            if not self.load_file("repaired", False):
+                raise ValueError("loss is nan")
+
+    boom = get(Boom)
+    with pytest.raises(errors.ExecutionFailed):
+        boom.launch()
+
+    run = boom.execution
+    failure = run.failure()
+    assert failure["reason"] == "error"
+    assert failure["message"] == "ValueError: loss is nan"
+    assert arrow.get(failure["at"]) == run.failed_at()
+    assert os.path.isfile(run.local_directory(FAILURE_FILE))
+
+    # failed at once, though its last heartbeat is still fresh
+    status = run.status_snapshot()
+    assert status.is_failed and run.is_failed()
+    assert not status.is_active and not run.is_active()
+    assert not status.is_live and not status.is_pending
+    assert status.is_incomplete and not status.is_finished
+
+    # a failed run stays resumable: the next launch continues it in place
+    boom.save_file("repaired", True)
+    boom.launch()
+    assert boom.execution.uuid == run.uuid
+    assert run.is_finished() and run.is_resumed()
+    assert not run.is_failed() and not run.status_snapshot().is_failed
+    # the superseded failure stays on record
+    assert run.failure()["message"] == "ValueError: loss is nan"
+
+
+def test_failure_after_resume_is_current_again(tmp_storage):
+    class Twice(Interface):
+        def __call__(self):
+            raise RuntimeError(f"attempt {self.load_file('n', 0)}")
+
+    twice = get(Twice)
+    with pytest.raises(errors.ExecutionFailed):
+        twice.launch()
+    first = twice.execution.failed_at()
+    twice.save_file("n", 1)
+    with pytest.raises(errors.ExecutionFailed):
+        twice.launch()
+    run = twice.execution
+    assert run.is_resumed() and run.is_failed()
+    assert run.failed_at() >= first
+    assert run.failure()["message"] == "RuntimeError: attempt 1"
+
+
+def test_mark_failed_by_an_execution(tmp_storage):
+    class Done(Interface):
+        pass
+
+    done = get(Done).launch()
+    run = done.execution
+    with pytest.raises(ValueError):
+        run.mark_failed("exploded")
+    # a scheduler-learned reason, as an execution writes it from outside the payload
+    run.mark_failed("timeout", "DUE TO TIME LIMIT")
+    assert run.failure()["reason"] == "timeout"
+    # a finish wins over a failure
+    assert run.is_finished() and not run.is_failed()
+
+
+def test_failure_reasons():
+    from machinable.execution import failure_message, failure_reason
+
+    assert failure_reason(ValueError("x")) == "error"
+    assert failure_reason(errors.ExecutionInterrupted()) == "cancelled"
+    assert failure_reason(KeyboardInterrupt()) == "cancelled"
+    assert failure_reason(MemoryError()) == "out_of_memory"
+    assert failure_message(ValueError("bad\nworse")) == "ValueError: bad\nworse"
+    assert failure_message(KeyError("k")) == "KeyError: 'k'"

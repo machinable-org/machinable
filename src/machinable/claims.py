@@ -32,6 +32,7 @@ RUN_MARKERS = (
     "heartbeat_at",
     "finished_at",
     "abandoned_at",
+    "failed_at",
 )
 
 _BASE62 = string.digits + string.ascii_uppercase + string.ascii_lowercase

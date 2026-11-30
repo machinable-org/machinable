@@ -63,6 +63,7 @@ RECORD_FILES = (
     "related/metadata.jsonl",
     RESULTS_FILENAME,
     *RUN_MARKERS,
+    "failure.json",
 )
 CATALOG_LOOKBACK_NS = 60 * 10**9
 # pushed last, in this order: a home that has the results' manifest has the

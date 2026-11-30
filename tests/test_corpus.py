@@ -158,6 +158,8 @@ def _tracker_state(status) -> str:
     """The corpus state name for a status snapshot."""
     if status.is_finished:
         return "finished"
+    if status.is_failed:
+        return "failed"
     if status.is_pending:
         return "pending"
     return "live" if status.is_live else "died"
@@ -182,6 +184,22 @@ def test_corpus_tracker_vectors():
         # the implementation's own default window, pinned to the corpus above
         status = ExecutionStatus(**markers)
         assert _tracker_state(status) == vector["expect"], vector
+        if "failure" in vector:
+            assert vector["failure"]["reason"] in corpus["failure_reasons"], vector
+            assert vector["failure"]["at"] == vector["markers"]["failed_at"], vector
+
+
+def test_corpus_tracker_covers_every_failure_reason():
+    from machinable.execution import FAILURE_REASONS
+
+    corpus = load_file([CORPUS, "tracker.json"])
+    assert corpus["failure_reasons"] == list(FAILURE_REASONS)
+    failed = {
+        v["failure"]["reason"]
+        for v in corpus["vectors"]
+        if v["expect"] == "failed" and "failure" in v
+    }
+    assert failed == set(FAILURE_REASONS)
 
 
 def test_corpus_claim_vectors():

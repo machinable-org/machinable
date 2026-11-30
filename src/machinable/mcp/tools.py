@@ -275,6 +275,8 @@ def functions(ctx: MCPContext) -> dict[str, Callable[..., Any]]:
                 "is_started": execution.is_started() if execution else None,
                 "is_finished": execution.is_finished() if execution else None,
                 "is_live": execution.is_live() if execution else None,
+                "is_failed": execution.is_failed() if execution else None,
+                "failure": execution.failure() if execution else None,
             }
 
     @tool

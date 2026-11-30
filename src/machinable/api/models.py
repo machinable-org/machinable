@@ -261,6 +261,10 @@ class ExecutionInfo(BaseModel):
     is_resumed: bool = Field(
         default=False, description="True when the run was resumed at least once."
     )
+    is_failed: bool = Field(
+        default=False,
+        description=("True when the run's latest attempt ended in a failure."),
+    )
     dispatched_at: str | None = Field(
         default=None, description="ISO-8601 dispatch (submission) timestamp."
     )
@@ -272,6 +276,17 @@ class ExecutionInfo(BaseModel):
     )
     finished_at: str | None = Field(
         default=None, description="ISO-8601 finish timestamp."
+    )
+    failed_at: str | None = Field(
+        default=None, description="ISO-8601 timestamp of the latest failure."
+    )
+    failure: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "failure.json of the latest failure: reason (error, cancelled, "
+            "timeout, out_of_memory, preempted), message (the error's last "
+            "line) and at."
+        ),
     )
     heartbeat_at: str | None = Field(
         default=None, description="ISO-8601 last heartbeat timestamp."
