@@ -37,6 +37,7 @@ A record directory is self-describing:
 | `dispatched/started/heartbeat/finished/resumed_at` | run-status markers (executions) |
 | `abandoned_at` | the run's claim was taken over (executions; see [Claims](#claims)) |
 | `failed_at`, `failure.json` | the run's latest attempt failed, and how (executions; see [Failure](#failure)) |
+| `progress.json` | how far the run is (executions; see [Progress](#progress)) |
 | `related/metadata.jsonl` | the edge log |
 | `results.json`, `results/` | the record's declared results (see [Results](#results)) |
 | everything else | the record's artifact namespace |
@@ -167,6 +168,18 @@ above.
 
 Before this marker a failed run read as live until its heartbeat went stale and as died
 after; stores written then carry no `failed_at`, and their failed runs still read so.
+
+### Progress
+
+A running payload may report how far it progressed in a `progress.json`:
+
+```json
+{"fraction": 0.42, "stage": "train", "at": "2026-01-01T12:00:20+00:00"}
+```
+
+`fraction` is a number in [0, 1], or `null` for a stage with no measure; `stage` is a short name of what the run is doing, or `null`, `at` is when it was written. Reports of one stage are written at most about once a second, and reach a remote home at most every heartbeat interval (and with each heartbeat written through), so a reader of a remote home sees progress as fresh as the heartbeat.
+
+Progress is advisory only. A reader may estimate the finish of a live run that was never resumed as `at + (at − started_at) × (1 − fraction) / fraction` for a `fraction` above zero; for a resumed run, whose `fraction` counts the whole run but whose time since `resumed_at` covers only the latest attempt, it has no estimate unless it remembers an earlier report. Like `heartbeat_at`, a rewrite bumps `updated_at` and is not a change a store's catalog log records.
 
 ## Claims
 

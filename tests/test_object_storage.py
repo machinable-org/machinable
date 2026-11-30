@@ -560,3 +560,63 @@ def test_uses_finds_a_run_another_machine_made(bucket):
         assert used.load_file("result.json") == {"tag": "sort"}
         fit = get(Job, {"tag": "fit"}, uses=used).launch()
         assert [u.uuid for u in Interface.find_by_id(fit.uuid).uses] == [made]
+
+
+PROGRESS_GATE = threading.Event()
+
+
+class Reporting(Interface):
+    def __call__(self):
+        self.progress(0.25, "train")
+        PROGRESS_GATE.wait(30)
+        self.progress(1.0, "train")
+
+
+def test_progress_reaches_a_reader_of_the_home(bucket):
+    PROGRESS_GATE.clear()
+    errors = []
+
+    def machine_a():
+        try:
+            stack, _ = bucket["machine"]("a")
+            with stack:
+                get(Reporting).launch()
+        except BaseException as ex:  # noqa: BLE001
+            errors.append(ex)
+
+    thread = threading.Thread(target=machine_a)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not any(k.endswith("/progress.json") for k in _objects(bucket["url"])):
+            assert time.monotonic() < deadline and not errors, errors
+            time.sleep(0.02)
+
+        stack, storage = bucket["machine"]("b")
+        with stack:
+            ingested, _ = storage.sync()
+            runs = [
+                e
+                for e in Index.get().entries_under(storage.root_uri(), "Execution")
+                if e.record_id in ingested
+            ]
+            assert len(runs) == 1
+            run = Interface.find_by_id(runs[0].record_id)
+            assert isinstance(run, Execution)
+            # read from the home while the run is live elsewhere
+            assert run.load_progress() == {
+                "fraction": 0.25,
+                "stage": "train",
+                "at": run.load_progress()["at"],
+            }
+            assert run.status_snapshot().is_active
+
+            PROGRESS_GATE.set()
+            thread.join()
+            assert not errors, errors
+            # the finish pushes the run whole, with its last report
+            run.refresh_status(force=True)
+            assert run.load_progress()["fraction"] == 1.0
+    finally:
+        PROGRESS_GATE.set()
+        thread.join()

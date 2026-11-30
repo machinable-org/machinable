@@ -76,6 +76,10 @@ StatusType = Literal[
 # ``{reason, message, at}``
 FAILURE_FILE = "failure.json"
 FAILURE_REASONS = ("error", "cancelled", "timeout", "out_of_memory", "preempted")
+# ``{fraction, stage, at}``
+PROGRESS_FILE = "progress.json"
+PROGRESS_INTERVAL = 1.0
+_PROGRESS_LOCK = threading.Lock()
 
 # Cadence at which a running payload writes its heartbeat marker
 HEARTBEAT_INTERVAL = 15.0
@@ -169,6 +173,7 @@ class ExecutionStatus:
     abandoned_at: DatetimeType | None = None
     failed_at: DatetimeType | None = None
     window: float = DEFAULT_HEARTBEAT_WINDOW
+    progress: dict | None = None
 
     @property
     def is_dispatched(self) -> bool:
@@ -1050,6 +1055,8 @@ class Execution(Interface):
             and interface.on_write_meta_data() is not False
             and self.is_mounted()
         )
+        progress_run = getattr(interface, "_progress_run", None)
+        interface._progress_run = self if writes_meta_data else None
         _watch_stop = (
             threading.Event()
         )  # stops the best-effort cancel watcher (see below)
@@ -1080,6 +1087,7 @@ class Execution(Interface):
 
             def _write_beat():
                 interface.on_heartbeat()
+                self._flush_progress()
                 self.update_status(status="heartbeat")
 
             def beat():
@@ -1156,6 +1164,7 @@ class Execution(Interface):
             _stop_beat()
 
             if writes_meta_data:
+                self._flush_progress()
                 self.update_status(status="finished")
                 interface.cached(True, reason="finished", catalog_id=catalog_uuid)
 
@@ -1169,6 +1178,8 @@ class Execution(Interface):
                     interface._emit_queue.put_nowait, None
                 )
             if writes_meta_data:
+                with contextlib.suppress(Exception):
+                    self._flush_progress()
                 try:
                     self.mark_failed(failure_reason(_ex), failure_message(_ex))
                 except Exception as ex:  # noqa: BLE001
@@ -1188,6 +1199,7 @@ class Execution(Interface):
             contexts.close()
             _IN_RUN.reset(in_run)
             interface._results_run = results_run
+            interface._progress_run = progress_run
             _RUNNING_HERE.discard(running_here)
             if writes_meta_data:
                 interface._write_through()
@@ -1458,6 +1470,71 @@ class Execution(Interface):
         except KeyboardInterrupt:
             pass
 
+    def save_progress(
+        self,
+        fraction: float | None = None,
+        stage: str | None = None,
+        timestamp: TimestampType | None = None,
+    ) -> bool:
+        """Write ``progress.json`` (fraction, stage, at)."""
+        if fraction is not None:
+            if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+                raise TypeError(f"fraction must be a number, not {fraction!r}")
+            fraction = float(fraction)
+            if not 0.0 <= fraction <= 1.0:
+                raise ValueError(f"fraction must be within [0, 1], not {fraction}")
+        if stage is not None and not isinstance(stage, str):
+            raise TypeError(f"stage must be a string, not {stage!r}")
+        now = time.monotonic()
+        report = {
+            "fraction": fraction,
+            "stage": stage,
+            "at": str(timestamp if timestamp is not None else arrow.now()),
+        }
+        with _PROGRESS_LOCK:
+            last = getattr(self, "_last_progress", None)
+            if (
+                timestamp is None
+                and last is not None
+                and last[1] == stage
+                and fraction != 1.0
+                and now - last[0] < PROGRESS_INTERVAL
+            ):
+                self._pending_progress = report
+                return False
+            self._pending_progress = None
+            self._last_progress = (now, stage)
+            self.save_file(PROGRESS_FILE, report, atomic=True)
+        home = self._remote_home()
+        if home is not None and getattr(self, "_home_pushed", False):
+            if now - getattr(self, "_last_progress_through", 0.0) >= (
+                heartbeat_interval()
+            ):
+                self._last_progress_through = now
+                home.write_through(
+                    cast(str, self.uuid),
+                    self.local_directory(),
+                    [PROGRESS_FILE, "updated_at"],
+                )
+        return True
+
+    def _flush_progress(self) -> None:
+        """Write the report the throttle held back last, if any."""
+        with _PROGRESS_LOCK:
+            report = getattr(self, "_pending_progress", None)
+            if report is None:
+                return
+            self._pending_progress = None
+            self._last_progress = (time.monotonic(), report["stage"])
+            self.save_file(PROGRESS_FILE, report, atomic=True)
+
+    def load_progress(self) -> dict | None:
+        """(``fraction``, ``stage``, ``at``), or ``None``."""
+        if not self.is_mounted():
+            return None
+        self.refresh_status()
+        return self.load_file(PROGRESS_FILE, default=None)
+
     def mark_failed(
         self,
         reason: str = "error",
@@ -1543,6 +1620,11 @@ class Execution(Interface):
         files = [f"{status}_at", "updated_at"]
         if status == "failed":
             files.insert(0, FAILURE_FILE)
+        if status in ("heartbeat", "failed") and os.path.isfile(
+            self.local_directory(PROGRESS_FILE)
+        ):
+            self._last_progress_through = now
+            files.insert(0, PROGRESS_FILE)
         home.write_through(uuid, self.local_directory(), files)
 
     def refresh_status(self, force: bool = False) -> bool:
@@ -1616,6 +1698,15 @@ class Execution(Interface):
                         f.write(failure)
             save_file(path, value)
             changed = True
+        try:
+            raw = home.read_bytes(location, PROGRESS_FILE)
+            progress = json.loads(raw) if raw is not None else None
+        except Exception:  # noqa: BLE001 - progress is advisory
+            progress = None
+        path = os.path.join(directory, PROGRESS_FILE)
+        if progress is not None and progress != load_file(path, default=None):
+            save_file(path, progress, atomic=True)
+            changed = True
         return changed
 
     def retrieve_status(
@@ -1674,6 +1765,7 @@ class Execution(Interface):
             abandoned_at=_read("abandoned"),
             failed_at=_read("failed"),
             window=heartbeat_window(),
+            progress=load_file([directory, PROGRESS_FILE], default=None),
         )
 
     def dispatched_at(self) -> DatetimeType | None:

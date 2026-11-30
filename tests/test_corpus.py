@@ -187,6 +187,14 @@ def test_corpus_tracker_vectors():
         if "failure" in vector:
             assert vector["failure"]["reason"] in corpus["failure_reasons"], vector
             assert vector["failure"]["at"] == vector["markers"]["failed_at"], vector
+        if "progress" in vector:
+            progress = vector["progress"]
+            assert set(progress) == {"fraction", "stage", "at"}, vector
+            assert progress["fraction"] is None or 0 <= progress["fraction"] <= 1
+            assert progress["stage"] is None or isinstance(progress["stage"], str)
+            arrow.get(progress["at"])
+            with_progress = ExecutionStatus(**markers, progress=progress)
+            assert _tracker_state(with_progress) == vector["expect"], vector
 
 
 def test_corpus_tracker_covers_every_failure_reason():

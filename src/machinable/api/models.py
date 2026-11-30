@@ -288,6 +288,13 @@ class ExecutionInfo(BaseModel):
             "line) and at."
         ),
     )
+    progress: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "progress.json as the run last wrote it: fraction (0 to 1, or "
+            "null), stage and at. Advisory; it stays after the run ends."
+        ),
+    )
     heartbeat_at: str | None = Field(
         default=None, description="ISO-8601 last heartbeat timestamp."
     )

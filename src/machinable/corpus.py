@@ -14,7 +14,8 @@ Contents:
                             identity_key, predicate_key and record id, the same
                             with or without a project provider)
 - ``tracker.json``: run-status state-machine vectors (markers + now → state;
-  a failed run's vector carries its ``failure.json``)
+  a failed run's vector carries its ``failure.json``, a reporting run's its
+  ``progress.json``)
 - ``claims.json``: claim-state vectors (claim file + claimed run's markers +
                             now → unclaimed | held | stale)
 - ``protocol.json``: claim-protocol sequences (look and operation outcomes →
@@ -344,6 +345,50 @@ def tracker_vectors() -> list[dict]:
             "expect": "finished",
         },
         *_failure_vectors(t),
+        *_progress_vectors(t),
+    ]
+
+
+def _progress_vectors(t: str) -> list[dict]:
+    """``progress.json`` vectors: advisory, the state is the markers' alone."""
+    base = {
+        "dispatched_at": t.format(s=0),
+        "started_at": t.format(s=1),
+        "heartbeat_at": t.format(s=16),
+    }
+    return [
+        {
+            # a live run with a measure
+            "markers": base,
+            "progress": {"fraction": 0.42, "stage": "train", "at": t.format(s=20)},
+            "now": t.format(s=30),
+            "expect": "live",
+        },
+        {
+            # a stage with no measure
+            "markers": base,
+            "progress": {"fraction": None, "stage": "compile", "at": t.format(s=5)},
+            "now": t.format(s=30),
+            "expect": "live",
+        },
+        {
+            # finished short of 1: progress stays as last written
+            "markers": {**base, "finished_at": t.format(s=40)},
+            "progress": {"fraction": 0.8, "stage": "eval", "at": t.format(s=30)},
+            "now": "2026-01-02T00:00:00+00:00",
+            "expect": "finished",
+        },
+        {
+            # died mid-stage: progress does not keep it live
+            "markers": base,
+            "progress": {
+                "fraction": 0.5,
+                "stage": "train",
+                "at": "2026-01-01T12:02:00+00:00",
+            },
+            "now": "2026-01-01T12:05:00+00:00",
+            "expect": "died",
+        },
     ]
 
 

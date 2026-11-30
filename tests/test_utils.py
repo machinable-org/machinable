@@ -232,3 +232,29 @@ def test_read_output_window(tmp_path):
     path.write_bytes("héllo".encode())
     data, start, size = utils.read_output_window(str(path), offset=2)
     assert isinstance(data, str) and start == 2 and size == 6
+
+
+def test_save_file_atomic(tmp_path):
+    import pytest
+
+    from machinable.utils import load_file, save_file
+
+    target = tmp_path / "progress.json"
+    assert save_file(str(target), {"a": 1}, atomic=True) == str(target)
+    assert load_file(str(target)) == {"a": 1}
+    save_file(str(target), {"a": 2}, atomic=True)
+    assert load_file(str(target)) == {"a": 2}
+    save_file(str(tmp_path / "note.txt"), "hi", atomic=True)
+    assert load_file(str(tmp_path / "note.txt")) == "hi"
+    # no temporary file is left behind
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["note.txt", "progress.json"]
+
+    # a failed write leaves the old file and no temporary
+    with pytest.raises(TypeError):
+        save_file(str(target), {"a": object()}, atomic=True)
+    assert load_file(str(target)) == {"a": 2}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["note.txt", "progress.json"]
+
+    # only a whole write
+    with pytest.raises(ValueError):
+        save_file(str(tmp_path / "log.txt"), "x", atomic=True, mode="a")

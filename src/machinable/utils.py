@@ -360,6 +360,7 @@ def save_file(
     data: Any,
     makedirs: bool | Callable = True,
     opener=open,
+    atomic: bool = False,
     **opener_kwargs,
 ) -> str:
     """Saves a data object to file.
@@ -372,6 +373,9 @@ def save_file(
     data: The data object
     makedirs: If True or Callable, path will be created
     opener: Customer file opener
+    atomic: If True, write a temporary file beside the target and move it into
+        place, so a concurrent reader sees the old file or the new one, never a
+        partial write. Only for a whole write (mode ``w``) with the default opener
     opener_kwargs: Optional arguments to pass to the opener
 
     Returns the absolute path to the written file
@@ -381,6 +385,8 @@ def save_file(
     name = os.path.basename(filepath)
     _, ext = os.path.splitext(name)
     mode = opener_kwargs.pop("mode", "w")
+    if atomic and (opener is not open or mode not in ("w", "wb")):
+        raise ValueError("atomic=True needs mode 'w' and the default opener")
     # the directory format is UTF-8; never the locale default (cp1252 on
     # Windows would mangle/reject non-Latin-1 content)
     if ext not in (".p", ".npy") and "b" not in mode and opener is open:
@@ -392,6 +398,26 @@ def save_file(
         elif callable(makedirs):
             makedirs(path)
 
+    target = filepath
+    if atomic:
+        filepath = os.path.join(path, f".tmp-{random_str(12)}")
+        try:
+            _write_data(filepath, data, ext, mode, opener, opener_kwargs)
+            os.replace(filepath, target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(filepath)
+            raise
+    else:
+        _write_data(filepath, data, ext, mode, opener, opener_kwargs)
+
+    return os.path.abspath(target)
+
+
+def _write_data(
+    filepath: str, data: Any, ext: str, mode: str, opener, opener_kwargs: dict
+) -> None:
+    """Write ``data`` to ``filepath`` in the format its extension names."""
     if ext == ".json":
         # json
         with opener(filepath, mode, **opener_kwargs) as f:
@@ -417,8 +443,6 @@ def save_file(
         # plain-text formats
         with opener(filepath, mode, **opener_kwargs) as f:
             f.write(str(data))
-
-    return os.path.abspath(filepath)
 
 
 def import_from_directory(

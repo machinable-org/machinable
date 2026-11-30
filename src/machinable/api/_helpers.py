@@ -284,6 +284,7 @@ def execution_to_info(execution: Execution, status=None) -> ExecutionInfo:
         finished_at=_iso_datetime(st.finished_at),
         failed_at=_iso_datetime(st.failed_at),
         failure=execution.failure() if st.failed_at is not None else None,
+        progress=st.progress,
         heartbeat_at=_iso_datetime(st.heartbeat_at),
         created_at=execution.created_at().isoformat(),
         created_by=execution.created_by,

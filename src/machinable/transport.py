@@ -13,7 +13,7 @@ from machinable.interface import Interface
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-STATUS_FILES = ("*_at", "failure.json", "output.log", "job.out")
+STATUS_FILES = ("*_at", "failure.json", "progress.json", "output.log", "job.out")
 
 
 class Transport(Interface):

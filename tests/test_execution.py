@@ -473,3 +473,95 @@ def test_failure_reasons():
     assert failure_reason(MemoryError()) == "out_of_memory"
     assert failure_message(ValueError("bad\nworse")) == "ValueError: bad\nworse"
     assert failure_message(KeyError("k")) == "KeyError: 'k'"
+
+
+def test_progress_is_written_beside_the_status_markers(tmp_storage, monkeypatch):
+    import arrow
+
+    from machinable import execution as execution_module
+    from machinable.execution import PROGRESS_FILE
+
+    monkeypatch.setattr(execution_module, "PROGRESS_INTERVAL", 3600.0)
+
+    class Steps(Interface):
+        def __call__(self):
+            self.progress(0.0, "train")
+            # same stage within the interval: dropped
+            self.progress(0.5, "train")
+            assert self.execution.load_progress()["fraction"] == 0.0
+            # a new stage is written at once
+            self.progress(None, "eval")
+            assert self.execution.load_progress() == {
+                "fraction": None,
+                "stage": "eval",
+                "at": self.execution.load_progress()["at"],
+            }
+            # completing a stage is written at once
+            self.progress(1.0, "eval")
+            status = self.execution.status_snapshot()
+            assert status.progress["fraction"] == 1.0
+            assert status.is_active
+
+    steps = get(Steps).launch()
+    run = steps.execution
+    progress = run.load_progress()
+    assert progress["fraction"] == 1.0 and progress["stage"] == "eval"
+    arrow.get(progress["at"])
+    assert os.path.isfile(run.local_directory(PROGRESS_FILE))
+    # it stays after the run; the state is the markers'
+    assert run.is_finished() and run.status_snapshot().progress == progress
+
+
+def test_progress_outside_a_run_and_bad_values(tmp_storage):
+    class Reports(Interface):
+        def __call__(self):
+            with pytest.raises(ValueError):
+                self.progress(1.5)
+            with pytest.raises(TypeError):
+                self.progress(True)
+            with pytest.raises(TypeError):
+                self.progress(0.5, stage=3)
+
+    reports = get(Reports)
+    # nothing outside a run
+    reports.progress(0.5, "idle")
+    reports.launch()
+    assert reports.execution.load_progress() is None
+
+
+def test_progress_dropped_for_a_rank_without_metadata(tmp_storage):
+    class Quiet(Interface):
+        def on_write_meta_data(self):
+            return False
+
+        def __call__(self):
+            self.progress(0.5, "work")
+
+    quiet = get(Quiet)
+    quiet.launch()
+    assert quiet.execution.load_progress() is None
+
+
+def test_a_held_back_report_is_written_at_the_end(tmp_storage, monkeypatch):
+    from machinable import execution as execution_module
+
+    monkeypatch.setattr(execution_module, "PROGRESS_INTERVAL", 3600.0)
+
+    class Quick(Interface):
+        def __call__(self):
+            self.progress(0.1, "train")
+            self.progress(0.7, "train")  # held back by the interval
+
+    class Broken(Interface):
+        def __call__(self):
+            self.progress(0.1, "train")
+            self.progress(0.6, "train")
+            raise ValueError("diverged")
+
+    quick = get(Quick).launch()
+    assert quick.execution.load_progress()["fraction"] == 0.7
+    broken = get(Broken)
+    with pytest.raises(errors.ExecutionFailed):
+        broken.launch()
+    assert broken.execution.load_progress()["fraction"] == 0.6
+    assert broken.execution.is_failed()

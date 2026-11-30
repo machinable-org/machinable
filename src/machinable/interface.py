@@ -954,6 +954,7 @@ class Interface(Jsonable):
         self._local_directory: str | None = None
         # the run-record a run of this interface saves results for
         self._results_run: str | None = None
+        self._progress_run: Execution | None = None
 
         # server-push support: injected by the API server before dispatch
         self._emit_queue: Any = None  # asyncio.Queue | None
@@ -2133,6 +2134,13 @@ class Interface(Jsonable):
     def on_heartbeat(self) -> None:
         """Hook: fired on the run target every heartbeat interval."""
 
+    def progress(self, fraction: float | None = None, stage: str | None = None) -> None:
+        """Report how far the running payload is."""
+        run = getattr(self, "_progress_run", None)
+        if run is None or cast(str, self.uuid) not in _IN_RUN.get():
+            return
+        run.save_progress(fraction, stage)
+
     def on_write_meta_data(self) -> bool | None:
         """Hook: return False to prevent writing of run metadata.
 
@@ -2854,8 +2862,15 @@ class Interface(Jsonable):
             message["buffers"] = frames
         self._emit_loop.call_soon_threadsafe(self._emit_queue.put_nowait, message)
 
-    def save_file(self, filepath: str | list[str], data: Any) -> str:
-        """Write data to the record directory (format chosen by extension)."""
+    def save_file(
+        self, filepath: str | list[str], data: Any, atomic: bool = False
+    ) -> str:
+        """Write data to the record directory (format chosen by extension).
+
+        ``atomic`` writes a temporary file and moves it into place, so a
+        concurrent reader sees the old file or the new one, never a partial
+        write (for a file rewritten while others read it).
+        """
         filepath = joinpath(filepath)
 
         if os.path.isabs(filepath):
@@ -2866,7 +2881,9 @@ class Interface(Jsonable):
             self._deferred_data[filepath] = data
             return "$deferred"
 
-        file = save_file(self.local_directory(filepath), data, makedirs=True)
+        file = save_file(
+            self.local_directory(filepath), data, makedirs=True, atomic=atomic
+        )
         # official mutating APIs keep updated_at reliable for sync tooling
         self.touch()
 

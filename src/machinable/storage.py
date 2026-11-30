@@ -64,12 +64,13 @@ RECORD_FILES = (
     RESULTS_FILENAME,
     *RUN_MARKERS,
     "failure.json",
+    "progress.json",
 )
 CATALOG_LOOKBACK_NS = 60 * 10**9
 # pushed last, in this order: a home that has the results' manifest has the
 # results it declares, and one that has finished_at has the rest of the run
 LAST_FILES = (RESULTS_FILENAME, "finished_at")
-UNLOGGED_FILES = ("heartbeat_at", UPDATED_AT_FILENAME)
+UNLOGGED_FILES = ("heartbeat_at", "progress.json", UPDATED_AT_FILENAME)
 _LOCAL_SCHEMES = ("file://", "scratch://")
 _FETCHED: dict[str, set[str]] = {}
 
