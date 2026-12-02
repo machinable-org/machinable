@@ -110,6 +110,7 @@ A record may be *of* other records (a chart of runs, a verdict on them) so its p
 | `kind` | `note`, `decision` or `direction` |
 | `text` | the note, non-empty |
 | `to` | optional: whom it addresses, in the same id space as `author` |
+| any other | optional, a JSON value that readers keep as it is |
 
 Anyone may append a note to any record (a finished run, a question) on any machine, in any language, without Python, as claim files are written. A writer appends one whole line in a single write and bumps `updated_at`, so the record reads as changed.
 
@@ -159,6 +160,10 @@ the run's [claim](#claims) after its heartbeat went stale. An abandoned run read
 died whatever its other markers say (a fresh heartbeat or a pending `dispatched_at`
 included), and it is never resumed. The one exception is `finished_at`: a finish that
 raced the takeover wins, and the run reads as terminal.
+
+### A record's run state
+
+A record (not a run-record) is finished when its directory holds `cached`. Otherwise its run state is that of its latest run-record by the table above (`pending`, `live`, `died`, `failed` or `finished`), the one whose `id.json` names it as `parent` with the greatest `created_at_ns` in its `model.json`. A record with no run-record is not_started. A reader judging this at a given time uses that time as its clock for the heartbeat.
 
 ### Failure
 

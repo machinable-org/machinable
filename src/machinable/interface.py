@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import contextvars
 import copy
+import dataclasses
 import getpass
 import inspect
 import json
@@ -72,7 +73,7 @@ from machinable.utils import (
 )
 
 if TYPE_CHECKING:
-    from machinable.execution import Execution
+    from machinable.execution import Execution, ExecutionStatus
 
 
 class ConfigMethod:
@@ -887,7 +888,7 @@ class Interface(Jsonable):
             ],
         )
 
-        self.__model__ = getattr(schema, self.kind or "Interface", schema.Interface)(
+        self.__model__ = schema.model_for(self.kind)(
             kind=self.kind or "Interface",
             module=module,
             version=normversion(version),
@@ -1533,10 +1534,7 @@ class Interface(Jsonable):
                 f"Invalid {(cls.kind or 'interface').lower()} model: {instance}."
             )
 
-        if cls.kind is None:
-            return schema.Interface
-
-        return getattr(schema, cls.kind)
+        return schema.model_for(cls.kind)
 
     def matches(self, fingerprint: dict | None = None) -> bool:
         """True when this interface satisfies the given fingerprint constraints."""
@@ -2621,12 +2619,7 @@ class Interface(Jsonable):
         """
         data = load_file([directory, "model.json"])
 
-        model = getattr(schema, data["kind"], None)
-        if model is None:
-            # TODO: users should have an option to register custom interface types
-            raise ValueError(f"Invalid interface kind: {data['kind']}")
-
-        interface = model(**data)
+        interface = schema.model_for(data["kind"])(**data)
         if interface.module.startswith("__session__"):
             interface._dump = load_file([directory, "dump.p"], None)
 
@@ -2935,8 +2928,13 @@ class Interface(Jsonable):
         *,
         author: str | None = None,
         to: str | None = None,
+        **fields: Any,
     ) -> dict:
-        """Append a note to this record's ``notes.jsonl``."""
+        """Append a note to this record's ``notes.jsonl``.
+
+        Further keyword arguments are stored as the note's own fields (JSON
+        values), e.g. what a decision decides.
+        """
         from machinable import notes
 
         if not self.is_mounted():
@@ -2947,7 +2945,7 @@ class Interface(Jsonable):
             author = (
                 Project.get().username if Project.is_connected() else getpass.getuser()
             )
-        written = notes.note_line(text, author=author, kind=kind, to=to)
+        written = notes.note_line(text, author=author, kind=kind, to=to, fields=fields)
         self.save_file(notes.NOTES_FILE, written, append=True)
         return written
 
@@ -3269,6 +3267,22 @@ class Interface(Jsonable):
         related = cast("Execution", related)
         related.bind_interface(self)
         return related
+
+    def run_status(self, now: Any = None) -> ExecutionStatus | None:
+        """Its latest run-record's status at ``now``, or ``None`` without one."""
+        if not self.is_mounted():
+            return None
+        latest = next(iter(self.executions), None)
+        if latest is None:
+            return None
+        return dataclasses.replace(latest.status_snapshot(), now=now)
+
+    def run_state(self, now: Any = None) -> str:
+        """The run state."""
+        if self.is_mounted() and self.cached():
+            return "finished"
+        status = self.run_status(now)
+        return "not_started" if status is None else status.state
 
     @property
     def _axis_tokens(self) -> list[str]:

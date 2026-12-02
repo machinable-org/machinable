@@ -154,7 +154,7 @@ def migrate_store(directory: str = "./storage", project_dir: str | None = None) 
         if data is None:
             skipped.append(record_dir)
             continue
-        model = getattr(schema, data.get("kind", "Interface"), schema.Interface)(**data)
+        model = schema.model_for(data.get("kind"))(**data)
         uuid = str(model.uuid)
         row = legacy.get(uuid)
         if row is not None:

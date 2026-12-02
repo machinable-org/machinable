@@ -62,6 +62,19 @@ def test_a_note_is_validated(tmp_storage):
     assert subject.notes() == []
 
 
+def test_a_note_carries_the_writers_own_fields(tmp_storage):
+    subject = get(Subject).materialize()
+    written = subject.note("Holds.", "decision", outcome="holds", basis=["r1"])
+    assert written["outcome"] == "holds" and written["basis"] == ["r1"]
+    (read,) = subject.notes("decision")
+    assert read["outcome"] == "holds" and read["basis"] == ["r1"]
+    with pytest.raises(ValueError, match="own fields"):
+        subject.note("x", at="2020-01-01T00:00:00+00:00")
+    with pytest.raises(ValueError, match="JSON"):
+        subject.note("x", basis=object())
+    assert len(subject.notes()) == 1
+
+
 def test_merge_is_a_union_that_keeps_lines():
     a = encode(note_line("a", author="x", at="2026-01-01T00:00:00+00:00"))
     b = encode(note_line("b", author="y", at="2026-01-01T00:00:01+00:00"))

@@ -356,6 +356,45 @@ def test_heartbeat_freshness_edges():
     assert status.is_incomplete
 
 
+def test_a_live_runs_expected_finish():
+    import arrow
+
+    from machinable.execution import ExecutionStatus
+
+    started = arrow.get("2026-01-01T12:00:00+00:00")
+    progress = {"fraction": 0.25, "at": "2026-01-01T12:10:00+00:00"}
+    status = ExecutionStatus(started_at=started, progress=progress)
+    assert status.expected_finish == arrow.get("2026-01-01T12:40:00+00:00")
+    # a resumed run's fraction does not count from started_at
+    resumed = ExecutionStatus(
+        started_at=started, resumed_at=started.shift(minutes=5), progress=progress
+    )
+    assert resumed.expected_finish is None
+    for unusable in (None, {"fraction": 0, "at": progress["at"]}, {"fraction": 0.5}):
+        assert (
+            ExecutionStatus(started_at=started, progress=unusable).expected_finish
+            is None
+        )
+
+
+def test_a_records_run_state(tmp_storage):
+    import arrow
+
+    class Job(Interface):
+        def __call__(self):
+            pass
+
+    record = get(Job)
+    assert record.run_state() == "not_started" and record.run_status() is None
+    record.materialize()
+    assert record.run_state() == "not_started"
+    record.launch()
+    assert record.run_state() == "finished"
+    record.cached(False)
+    assert record.run_state() == "finished"
+    assert record.run_status(arrow.now()).state == "finished"
+
+
 def test_heartbeat_survives_a_write_slower_than_the_interval(tmp_storage, monkeypatch):
     import threading
     import time

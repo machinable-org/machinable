@@ -156,17 +156,6 @@ def test_corpus_find_behavior(corpus_index):
         )
 
 
-def _tracker_state(status) -> str:
-    """The corpus state name for a status snapshot."""
-    if status.is_finished:
-        return "finished"
-    if status.is_failed:
-        return "failed"
-    if status.is_pending:
-        return "pending"
-    return "live" if status.is_live else "died"
-
-
 def test_corpus_tracker_vectors():
     """The run state machine, bound to the corpus the format publishes."""
     import arrow
@@ -185,7 +174,13 @@ def test_corpus_tracker_vectors():
         }
         # the implementation's own default window, pinned to the corpus above
         status = ExecutionStatus(**markers)
-        assert _tracker_state(status) == vector["expect"], vector
+        assert status.state == vector["expect"], vector
+        # the same, judged at the vector's own clock
+        at_now = ExecutionStatus(
+            **{name: arrow.get(v) for name, v in vector["markers"].items()},
+            now=reference,
+        )
+        assert at_now.state == vector["expect"], vector
         if "failure" in vector:
             assert vector["failure"]["reason"] in corpus["failure_reasons"], vector
             assert vector["failure"]["at"] == vector["markers"]["failed_at"], vector
@@ -196,7 +191,7 @@ def test_corpus_tracker_vectors():
             assert progress["stage"] is None or isinstance(progress["stage"], str)
             arrow.get(progress["at"])
             with_progress = ExecutionStatus(**markers, progress=progress)
-            assert _tracker_state(with_progress) == vector["expect"], vector
+            assert with_progress.state == vector["expect"], vector
 
 
 def test_corpus_tracker_covers_every_failure_reason():

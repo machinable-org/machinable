@@ -10,6 +10,7 @@ import arrow
 
 NOTES_FILE = "notes.jsonl"
 NOTE_KINDS = ("note", "decision", "direction")
+NOTE_FIELDS = ("at", "author", "kind", "text", "to")
 
 
 def note_line(
@@ -19,6 +20,7 @@ def note_line(
     kind: str = "note",
     to: str | None = None,
     at: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A note as it is written: validated, with ``at`` now unless given."""
     if kind not in NOTE_KINDS:
@@ -29,7 +31,16 @@ def note_line(
         raise ValueError("A note needs an author")
     if to is not None and (not isinstance(to, str) or not to):
         raise ValueError("A note's addressee must be a non-empty string")
+    fields = dict(fields or {})
+    taken = sorted(set(fields) & set(NOTE_FIELDS))
+    if taken:
+        raise ValueError(f"A note's own fields cannot be set as extra fields: {taken}")
+    try:
+        json.dumps(fields, allow_nan=False)
+    except (TypeError, ValueError) as ex:
+        raise ValueError(f"A note's extra fields must be JSON values: {ex}") from ex
     note: dict[str, Any] = {
+        **fields,
         "at": at if at is not None else str(arrow.now()),
         "author": author,
         "kind": kind,

@@ -138,3 +138,11 @@ class Discovery(Interface):
     """Model for Discovery records."""
 
     kind: str = "Discovery"
+
+
+def model_for(kind: str | None) -> type[Interface]:
+    """The model of ``kind``, Interface by default."""
+    found = globals().get(kind or "Interface")
+    if isinstance(found, type) and issubclass(found, Interface):
+        return found
+    return Interface

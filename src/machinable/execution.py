@@ -139,7 +139,11 @@ def failure_message(exception: BaseException) -> str:
     return lines[-1].strip() if lines else type(exception).__name__
 
 
-def heartbeat_is_fresh(heartbeat: DatetimeType | None, window: float) -> bool:
+def heartbeat_is_fresh(
+    heartbeat: DatetimeType | None,
+    window: float,
+    now: DatetimeType | None = None,
+) -> bool:
     """Whether ``heartbeat`` is recent enough for the run to count as live.
 
     The single freshness comparison behind both :attr:`ExecutionStatus.is_active`
@@ -148,11 +152,12 @@ def heartbeat_is_fresh(heartbeat: DatetimeType | None, window: float) -> bool:
     day-old heartbeat would read as seconds-old. A negative age (the payload's
     clock running ahead of the reader's, routine once the two are different
     machines) is younger than any window, which is the safe direction as the
-    format prefers a false "live" over a false "died".
+    format prefers a false "live" over a false "died". ``now`` is the reader's
+    clock (the current time unless given).
     """
     if heartbeat is None:
         return False
-    return (arrow.now() - heartbeat).total_seconds() < window
+    return ((now or arrow.now()) - heartbeat).total_seconds() < window
 
 
 @dataclass(frozen=True)
@@ -174,6 +179,7 @@ class ExecutionStatus:
     failed_at: DatetimeType | None = None
     window: float = DEFAULT_HEARTBEAT_WINDOW
     progress: dict | None = None
+    now: DatetimeType | None = None
 
     @property
     def is_dispatched(self) -> bool:
@@ -212,7 +218,7 @@ class ExecutionStatus:
         """True while the heartbeat is recent and the run neither ended nor failed."""
         if self.is_finished or self.is_abandoned or self.is_failed:
             return False
-        return heartbeat_is_fresh(self.heartbeat_at, self.window)
+        return heartbeat_is_fresh(self.heartbeat_at, self.window, self.now)
 
     @property
     def is_pending(self) -> bool:
@@ -242,6 +248,33 @@ class ExecutionStatus:
     def is_incomplete(self) -> bool:
         """True when started (or abandoned) but no longer live."""
         return (self.is_started or self.is_abandoned) and not self.is_live
+
+    @property
+    def state(self) -> str:
+        """``pending``, ``live``, ``died``, ``failed`` or ``finished``."""
+        if self.is_finished:
+            return "finished"
+        if self.is_failed:
+            return "failed"
+        if self.is_pending:
+            return "pending"
+        return "live" if self.is_live else "died"
+
+    @property
+    def expected_finish(self) -> DatetimeType | None:
+        """When the run is expected to finish, from its progress."""
+        progress = self.progress
+        if self.is_resumed or self.started_at is None or not isinstance(progress, dict):
+            return None
+        fraction = progress.get("fraction")
+        if not isinstance(fraction, int | float) or not 0 < fraction <= 1:
+            return None
+        try:
+            at = arrow.get(progress.get("at"))
+        except (arrow.ParserError, ValueError, TypeError):
+            return None
+        elapsed = (at - self.started_at).total_seconds()
+        return at.shift(seconds=elapsed * (1 - fraction) / fraction)
 
 
 @dataclass(frozen=True)

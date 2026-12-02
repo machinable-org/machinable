@@ -534,3 +534,25 @@ def test_of_makes_what_a_record_is_of_part_of_its_identity(tmp_storage):
         found.of(b)
     with pytest.raises(ValueError, match="materialize"):
         get(Evaluation).of(get(Checkpoint, {"seed": 3}))
+
+
+KIND_MODULE = """
+from machinable import Interface
+
+
+class Board(Interface):
+    kind = "Board"
+"""
+
+
+def test_a_kind_of_its_own(tmp_storage):
+    with open(os.path.join(Project.get().path(), "board.py"), "w") as f:
+        f.write(KIND_MODULE)
+    board = get("board").materialize()
+    assert board.__model__.kind == "Board"
+    # machinable has no model for the kind: its records load all the same
+    for found in (
+        Interface.find_by_id(board.uuid),
+        Interface.from_directory(board.local_directory()),
+    ):
+        assert type(found).__name__ == "Board" and found.__model__.kind == "Board"

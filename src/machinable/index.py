@@ -358,7 +358,7 @@ def materialize_keys_from_model(
 
 def entry_to_model(entry: IndexEntry) -> schema.Interface:
     """Rebuild a schema model from an index entry."""
-    model_cls = getattr(schema, entry.kind, schema.Interface)
+    model_cls = schema.model_for(entry.kind)
     config = copy.deepcopy(entry.config.resolved)
     config["_default_"] = copy.deepcopy(entry.config.default)
     config["_version_"] = copy.deepcopy(entry.config.version)
@@ -1278,7 +1278,7 @@ class Index(Interface):
                 "directory; run `machinable migrate` on the source store"
             )
         data = load_file([directory, "model.json"])
-        model = getattr(schema, data["kind"], schema.Interface)
+        model = schema.model_for(data["kind"])
         interface = model(**data)
 
         if relations:
@@ -1356,7 +1356,7 @@ class Index(Interface):
                 f"model.json uuid '{data.get('uuid')}' (corrupt record directory)"
             )
 
-        model = getattr(schema, data["kind"], schema.Interface)(**data)
+        model = schema.model_for(data["kind"])(**data)
         local = path_to_uri(directory)
         uri = storage_uri or local
         keys = materialize_keys_from_model(
