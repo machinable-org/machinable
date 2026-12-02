@@ -418,6 +418,18 @@ Only the run's payload writes its record's results (the single-writer rule), in 
 
 A remote home receives each save as it is made, in the same order, during the run too, and the store's catalog log names the record again, so a machine that follows the home sees results grow.
 
+### Verdicts
+
+An `Inference` record (kind `Inference`) answers its question with the result `verdict`, i.e. a `json` object with
+
+| Field | Value |
+|---|---|
+| `claim` | the claim tested, a non-empty string |
+| `holds` | whether it holds, `true` or `false` |
+| `operands` | the identity keys of the records it was asked of, in order |
+
+and the statistics beside them as the inference's method names them (`test`, `p_value`, `statistic`, `alpha`, `n`, …), a statistic that is not a number (NaN) as `null`. A reader finds a verdict as it finds any result. A record written before verdicts were results has the same object in `verdict.json` instead; a reader looks there when the manifest has no `verdict`.
+
 ### The catalog and caching readers
 
 `results.json` always comes with a record's catalog, and json results do up to `catalog_max_bytes`. Tables, arrays and ragged results never do: their files are fetched by name when a read needs them, chunk by chunk. A reader that keeps fetched files across updates of the manifest drops, when a newer manifest arrives:

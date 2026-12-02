@@ -263,7 +263,11 @@ def test_corpus_results_vectors():
 
     store = os.path.join(CORPUS, "results_store")
     records = load_file([CORPUS, "results_vectors.json"])["records"]
-    assert {r["uuid"] for r in records} == {"ResultsDone1", "ResultsLive2"}
+    assert {r["uuid"] for r in records} == {
+        "ResultsDone1",
+        "ResultsLive2",
+        "ResultsVerd3",
+    }
     kinds = set()
     for record in records:
         directory = os.path.join(store, *record["path"].split("/"))
@@ -314,6 +318,11 @@ def test_corpus_results_vectors():
     units = results.read_manifest(directory)["results"]["units"]
     meta = load_file([directory, units["file"], "unit_id", "zarr.json"])
     assert meta["shape"] == [units["rows"] + 2]
+    # an inference's verdict: a json result with a claim and whether it holds
+    verdict = next(r for r in records if r["uuid"] == "ResultsVerd3")
+    value = verdict["results"]["verdict"]["value"]
+    assert value["holds"] is True and value["claim"]
+    assert value["effect_size"] is None
 
 
 def test_corpus_notes_vectors():

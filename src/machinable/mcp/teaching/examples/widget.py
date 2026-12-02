@@ -13,7 +13,7 @@ class Verdict(Widget):
     """Renders an inference verdict (claim + p-value)."""
 
     class Config(BaseModel):
-        verdict_uuid: str = ""  # the inference interface whose verdict.json to show
+        verdict_uuid: str = ""  # the inference interface whose verdict to show
 
     _esm = "verdict.widget.js"
     widget_meta = {"defaultSize": [480, 200]}

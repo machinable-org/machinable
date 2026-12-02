@@ -16,7 +16,8 @@ the same way (`add-inference`), or share one by URL like any interface.
 
 Every verdict is a JSON-able dict with a `claim`, a boolean `holds`, the `p_value`, the
 sample sizes, and `alpha`, plus inference-specific fields (effect size, mean ranks, the
-summary used). It is saved as `verdict.json` on a normal interface, so it is
+summary used). It is saved as the inference's `verdict` result (kind `json`, in
+`results.json`), so any reader finds it as it finds other results, and it is
 reproducible, cached on `(method × operands)`, searchable (`kind="Inference"`), and can
 be surfaced as a [widget](/guide/widgets).
 

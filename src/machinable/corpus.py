@@ -30,7 +30,8 @@ Contents:
 - ``behavior.json``: find-request/expected-result pairs over the store
 - ``results_store/``: records with declared results (``results.json``), one
                             with every kind and encoding, one live
-                            (``complete: false``, an append half-written)
+                            (``complete: false``, an append half-written),
+                            one an inference's ``verdict``
 - ``results_vectors.json``: each result's expected value as JSON, by item and
                             slice, with the files a read of it needs
 - ``notes.json``: ``notes.jsonl`` files → the notes a reader reads (each once,
@@ -950,9 +951,54 @@ def _results_records() -> list[dict[str, Any]]:
         resolved={"sorter": "live"},
         default={"sorter": "fake"},
     )
-    for i, record in enumerate((done, live)):
+    operands = {"operands": [_VERDICT_OPERAND]}
+    verdict = _record(
+        uuid="ResultsVerd3",
+        kind="Inference",
+        module="machinable.mcp.inferences.beats_baseline",
+        resolved={"quantity": "score", "baseline": 0.5, "alpha": 0.05},
+        default={"quantity": "objective", "baseline": 0.0, "alpha": 0.05},
+        predicate=operands,
+    )
+    for i, record in enumerate((done, live, verdict)):
         record["created_at_ns"] = EPOCH_NS + i * 1_000_000_000
-    return [done, live]
+    return [done, live, verdict]
+
+
+# the identity key of the operand the corpus verdict was asked of
+_VERDICT_OPERAND = canonical_identity_key("example.sort", {"sorter": "fake"}, {})
+
+
+def _write_verdict(directory: str) -> None:
+    """A ``beats_baseline`` run's verdict, as ``Inference`` saves it."""
+    from machinable import results
+    from machinable.inference import VERDICT_RESULT, verdict_value
+
+    pinned = results._token
+    results._token = lambda: "v1"
+    try:
+        verdict = verdict_value(
+            {
+                "claim": "mean 'score' is greater 0.5",
+                "holds": True,
+                "test": "one_sample_t",
+                "statistic": 4.25,
+                "p_value": 0.0064,
+                "mean": 0.75,
+                "baseline": 0.5,
+                "n": 5,
+                "alpha": 0.05,
+                # a statistic that did not come out a number is null
+                "effect_size": float("nan"),
+                "operands": [_VERDICT_OPERAND],
+            }
+        )
+        results.save(
+            directory, VERDICT_RESULT, verdict, kind="json", run="RunVerdict03"
+        )
+        results.set_complete(directory)
+    finally:
+        results._token = pinned
 
 
 def _write_results(directory: str, live: bool) -> None:
@@ -1575,7 +1621,10 @@ def generate(directory: str) -> dict:
     results_records = _results_records()
     for record in results_records:
         record_dir = _write_record(results_store, record, {})
-        _write_results(record_dir, live=record["uuid"] == "ResultsLive2")
+        if record["kind"] == "Inference":
+            _write_verdict(record_dir)
+        else:
+            _write_results(record_dir, live=record["uuid"] == "ResultsLive2")
         bump_updated_at(record_dir, EPOCH_ISO)
     save_file([directory, "results_vectors.json"], results_vectors(results_store))
     save_file([directory, "notes.json"], notes_vectors())
