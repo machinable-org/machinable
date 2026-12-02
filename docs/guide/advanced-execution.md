@@ -113,6 +113,30 @@ with Trace(uses=get(DependencyGraph)):
     get(D, uses=[b]).launch()   # runs after a and b
 ```
 
+## Recipe: checkpoint and resume
+
+Launching an interface whose latest run did not finish continues that run rather than starting a new one so the run-record is the same. `resumed_at` is written, and the payload sees `self.execution.is_resumed()`. This makes resuming from checkpoints straight-forward:
+
+```python
+from pydantic import BaseModel
+
+from machinable import Interface
+
+
+class Train(Interface):
+    class Config(BaseModel):
+        steps: int = 1000
+
+    def __call__(self):
+        state = self.load_file("checkpoint.json", {"step": 0})
+        for step in range(state["step"], self.config.steps):
+            ...  # one step of work
+            self.save_file("checkpoint.json", {"step": step + 1}, atomic=True)
+            self.progress((step + 1) / self.config.steps, "train")
+```
+
+If the run is cut off at step 500, `get(Train).launch()` continues it from step 500. `atomic=True` writes the file whole or not at all, so a run cut off mid-write still finds the previous checkpoint. Keep larger state (model weights, optimizer moments) in files of their own beside it.
+
 ## Concurrent dispatch
 
 An interface dispatched from several places at once runs once. That holds for threads in one process, for processes sharing one index, for processes or servers with an index each over one storage folder, and for machines whose storage is the same shared filesystem, i.e. anything that sees the same record directories. Nothing to set up; dispatch claims an interface before it runs it:
