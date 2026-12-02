@@ -25,6 +25,25 @@ class TestProject(Project):
 
         return super().on_resolve_interface(module)
 
+    def on_resolve_mcp_tools(self, tools):
+        def project_echo(text: str) -> dict:
+            """The text back, with the project the tool runs in."""
+            return {"text": text, "project": Project.get().name()}
+
+        resolve_config = tools["resolve_config"]
+
+        def resolve_config_noted(target: str, version: list | None = None) -> dict:
+            """machinable's resolve_config, noting that the project's own answered."""
+            return {**resolve_config(target, version), "by": "project"}
+
+        served = {
+            **tools,
+            "project_echo": project_echo,
+            "resolve_config": resolve_config_noted,
+        }
+        del served["delete_source"]
+        return served
+
     def get_host_info(self):
         info = super().get_host_info()
         info["dummy"] = "data"

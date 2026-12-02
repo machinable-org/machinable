@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -435,6 +435,20 @@ class Project(Interface):
         interface.
         """
         return ["machinable.manifest"]
+
+    def on_resolve_mcp_tools(
+        self, tools: dict[str, Callable[..., Any]]
+    ) -> Mapping[str, Callable[..., Any]]:
+        """The tools machinable's MCP serves for this project, by name.
+
+        ``tools`` are machinable's own; return them as they are (the default),
+        with more added, some replaced (an override may call the original from
+        ``tools``) or some left out. Each is served under its key with its
+        docstring and signature, also over ``POST /v1/mcp/tools/{name}``, and
+        runs in this project. An override should keep the arguments of what it
+        replaces, so that clients written against machinable's tools still work.
+        """
+        return tools
 
     def on_resolve_discovery(self) -> list:
         """Discovery schemes consulted when enumerating this project's modules.

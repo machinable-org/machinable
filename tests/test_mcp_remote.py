@@ -390,6 +390,13 @@ def test_the_mcp_over_rest(tmp_path):
         described = client.get("/v1/mcp").json()
         assert "guide://authoring" in described["instructions"]
         assert {"launch", "quantity", "get_module"} <= set(described["tools"])
+        # the project's tools answer here too, without what it left out
+        assert "delete_source" not in described["tools"]
+        assert described["tools"]["project_echo"]["signature"] == "(text: str) -> dict"
+        assert _tool(client, "project_echo", text="hi") == {
+            "text": "hi",
+            "project": "project",
+        }
         assert described["resources"]["examples://{name}"]["mime_type"] == (
             "text/x-python"
         )

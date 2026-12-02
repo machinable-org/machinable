@@ -31,6 +31,35 @@ first-try code correct.
 
 **Widget**: `read_widget_result`, `list_widgets`.
 
+**A project's own.** A project's `Project` decides which tools its MCP serves. `on_resolve_mcp_tools(tools)` receives machinable's tools by name and returns the tools to serve. It can add tools, replace some (an override may call the original from `tools`) or leave some out; the default returns `tools` unchanged. Each tool is served under its key, with its docstring and signature, and also over [REST](/guide/server#the-mcp-over-rest). It runs in the project, as machinable's tools do. An override should keep the arguments of the tool it replaces, so that clients written against machinable's tools still work.
+
+```python
+# interface/project.py
+from machinable import Interface, Project
+
+
+class Lab(Project):
+    def on_resolve_mcp_tools(self, tools):
+        launch = tools["launch"]
+
+        def investigation(uuid: str) -> dict:
+            return Interface.find_by_id(uuid).view()
+
+        def launch_for(
+            target: str,
+            version: list | None = None,
+            uses: list[str] | None = None,
+            question: str = "",
+        ) -> dict:
+            found = launch(target, version, uses)
+            ...
+            return found
+
+        served = {**tools, "investigation": investigation, "launch": launch_for}
+        del served["write_source"]  # this lab's agents do not edit code
+        return served
+```
+
 ## Resources
 
 - **`guide://authoring`**: the one page that makes generated code correct. Config is

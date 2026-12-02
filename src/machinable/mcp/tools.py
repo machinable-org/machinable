@@ -8,7 +8,8 @@ tells the agent which ``<quantity>()`` to write.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import functools
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -554,10 +555,44 @@ def functions(ctx: MCPContext) -> dict[str, Callable[..., Any]]:
             index = discover_project_modules(ctx.project_dir)
         return [m.model_dump() for m in index.modules if m.widget]
 
+    return _project_tools(ctx, found)
+
+
+def _project_tools(
+    ctx: MCPContext, builtin: dict[str, Callable[..., Any]]
+) -> dict[str, Callable[..., Any]]:
+    """What the project's ``on_resolve_mcp_tools`` serves, each run in the project."""
+    from machinable import Project
+
+    with ctx.bind():
+        served = Project.get().provider().on_resolve_mcp_tools(dict(builtin))
+    if not isinstance(served, Mapping):
+        raise ValueError(
+            "on_resolve_mcp_tools returns the tools to serve by name, "
+            f"not {type(served).__name__}"
+        )
+
+    def bound(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def call(*args: Any, **kwargs: Any) -> Any:
+            with ctx.bind():
+                return fn(*args, **kwargs)
+
+        call.__name__ = name
+        return call
+
+    found: dict[str, Callable[..., Any]] = {}
+    for name, fn in served.items():
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError(f"An MCP tool's name is an identifier, not {name!r}")
+        if not callable(fn):
+            raise ValueError(f"The MCP tool {name!r} is not callable: {fn!r}")
+        # machinable's own, unchanged, are bound already
+        found[name] = fn if builtin.get(name) is fn else bound(name, fn)
     return found
 
 
 def register_tools(mcp: Any, ctx: MCPContext) -> None:
     """Register every tool of :func:`functions` on the FastMCP server ``mcp``."""
-    for fn in functions(ctx).values():
-        mcp.tool(fn)
+    for name, fn in functions(ctx).items():
+        mcp.tool(fn, name=name)

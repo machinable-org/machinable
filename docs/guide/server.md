@@ -178,7 +178,7 @@ The [MCP](/mcp/overview)'s functions answer over the API too, bound to the reque
 | `POST /v1/mcp/prompts/{name}` | a prompt's text, for `{"arguments": {...}}` |
 | `POST /v1/mcp/tools/{name}` | a tool's answer, `{"result": ...}`, for `{"arguments": {...}}` |
 
-The tools are read-only here (the source tools answer 403; sources are edited through the [source API](#what-it-exposes)), and a run is better dispatched with `POST /v1/executions`, which answers at once. In Python, `machinable.mcp.tools.functions(ctx)` (and `resources.functions`, `prompts.functions`) are the same functions by name, `resources.read(ctx, uri)` answers a URI.
+The tools are read-only here (the source tools answer 403; sources are edited through the [source API](#what-it-exposes)), and a run is better dispatched with `POST /v1/executions`, which answers at once. The tools are the ones the project's `on_resolve_mcp_tools(tools)` serves: machinable's, with any the project added, replaced or left out. In Python, `machinable.mcp.tools.functions(ctx)` (and `resources.functions`, `prompts.functions`) are the same functions by name, `resources.read(ctx, uri)` answers a URI.
 
 The MCP's reads see the runs other servers made in a [shared home](./storage.md#reads-that-see-the-shared-home) without a sync: `quantity`, the inferences and `run_status` on one server answer for runs another server made, and a verdict another server reached is read, not computed again.
 

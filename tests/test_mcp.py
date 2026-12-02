@@ -112,6 +112,50 @@ def test_read_only_blocks_writes(tmp_path):
     _run(server, fn)
 
 
+def test_a_project_resolves_the_tools_it_serves(tmp_path, monkeypatch):
+    from machinable import Project
+    from machinable.mcp import tools
+    from machinable.mcp.context import MCPContext
+
+    project = _project(tmp_path)
+    server = create_server(project)
+
+    async def fn(c):
+        listed = {t.name: t for t in await c.list_tools()}
+        # added, with its doc and signature
+        assert "with the project" in listed["project_echo"].description
+        assert set(listed["project_echo"].inputSchema["properties"]) == {"text"}
+        echo = await c.call_tool("project_echo", {"text": "hi"})
+        # replaced: the override calls machinable's own
+        assert "noting" in listed["resolve_config"].description
+        resolved = await c.call_tool(
+            "resolve_config", {"target": "versioned", "version": ["~large"]}
+        )
+        # left out
+        assert "delete_source" not in listed and "move_source" in listed
+        return echo.data, resolved.data
+
+    echo, resolved = _run(server, fn)
+    # each runs in the project, though nothing is connected around the call
+    assert echo == {"text": "hi", "project": "project"}
+    assert resolved["by"] == "project" and resolved["module"] == "versioned"
+
+    ctx = MCPContext(project_dir=project)
+    for served, error in (
+        ([], "by name"),
+        ({"two words": print}, "identifier"),
+        ({"launch": "not a function"}, "not callable"),
+    ):
+
+        class Provider(Project):
+            def on_resolve_mcp_tools(self, tools, served=served):
+                return served
+
+        monkeypatch.setattr(Project, "provider", lambda self, reload=False: Provider())
+        with pytest.raises(ValueError, match=error):
+            tools.functions(ctx)
+
+
 def test_inference_end_to_end(tmp_path):
     server = create_server(_project(tmp_path))
 
