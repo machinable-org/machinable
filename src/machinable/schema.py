@@ -128,6 +128,12 @@ class Inference(Interface):
     kind: str = "Inference"
 
 
+class Figure(Interface):
+    """Model for Figure records."""
+
+    kind: str = "Figure"
+
+
 class Discovery(Interface):
     """Model for Discovery records."""
 

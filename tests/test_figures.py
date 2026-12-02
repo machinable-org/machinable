@@ -5,8 +5,9 @@ import os
 
 import numpy as np
 import pytest
+from pydantic import BaseModel
 
-from machinable import Index, Interface, get
+from machinable import Figure, Index, Interface, get
 from machinable import results as R
 from tests.test_results import _on, bucket  # noqa: F401
 
@@ -31,6 +32,10 @@ class Train(Interface):
         self.save_result("loss", {"step": steps, "loss": 1.0 / (steps + 1)})
         self.save_result("curve", curve(), kind="figure")
         self.save_result("drawn", SVG.encode())
+
+
+class Retrain(Train):
+    pass
 
 
 class Compare(Interface):
@@ -142,3 +147,158 @@ def test_the_server_serves_figures_and_images(tmp_storage):
         assert image["format"] == "svg"
         assert base64.b64decode(image["data"]) == SVG.encode()
     assert os.path.isdir(run.local_directory())
+
+
+# -- the Figure kind ---------------------------------------------------------------
+
+
+class Lines(Figure):
+    class Config(BaseModel):
+        result: str = "loss"
+        output: str = "spec"
+
+    def render(self, runs):
+        if self.config.output == "svg":
+            return SVG
+        return {
+            "layer": [
+                {
+                    **curve(),
+                    "data": self.source(run, self.config.result),
+                    "encoding": {"color": {"datum": run.uuid}},
+                }
+                for run in runs
+            ]
+        }
+
+
+class Joined(Figure):
+    """Data no one table holds: the figure saves a table, then draws it."""
+
+    def render(self, runs):
+        tables = [run.result("loss") for run in runs]
+        arms = [np.full(len(t["step"]), i) for i, t in enumerate(tables)]
+        self.save_result(
+            "joined",
+            {
+                "step": np.concatenate([t["step"] for t in tables]),
+                "loss": np.concatenate([t["loss"] for t in tables]),
+                "arm": np.concatenate(arms),
+            },
+        )
+        return {**curve(), "data": self.source(self, "joined")}
+
+
+def test_a_figure_is_a_record_over_the_records_it_draws(tmp_storage):
+    runs = [get(Train).launch()]
+    figure = get(Lines).of(*runs).launch()
+    name = f"{runs[0].uuid}.loss"
+
+    assert figure.kind == "Figure" and isinstance(figure, Figure)
+    assert figure.predicate["operands"] == [runs[0].uuid]
+    assert [u.uuid for u in figure.uses] == [runs[0].uuid]
+    entry = figure.results_manifest()["results"]["figure"]
+    assert entry["data"] == {name: {"record": runs[0].uuid, "result": "loss"}}
+    assert figure.figure()["layer"][0]["data"] == {"name": name}
+
+    # the same chart over the same records is the same record; found again,
+    # it knows what it draws
+    assert get(Lines).of(*runs).launch().uuid == figure.uuid
+    found = Interface.find_by_id(figure.uuid)
+    assert [o.uuid for o in found.operands] == [runs[0].uuid]
+    assert found.predicate == figure.predicate
+    # another encoding is another figure, and an image is saved as one
+    drawn = get(Lines, {"output": "svg"}).of(*runs).launch()
+    assert drawn.uuid != figure.uuid
+    assert drawn.figure() == SVG.encode()
+
+
+def test_a_figure_may_draw_a_table_it_saves_itself(tmp_storage):
+    run = get(Train).launch()
+    figure = get(Joined).of(run, run).launch()
+    found = figure.results_manifest()["results"]
+    assert found["figure"]["data"] == {"joined": {"result": "joined"}}
+    assert len(figure.result("joined")["arm"]) == 8
+
+
+def test_a_figure_names_what_it_needs(tmp_storage):
+    run = get(Train).launch()
+    with pytest.raises(ValueError, match="materialize"):
+        get(Lines).of(Train())
+    figure = get(Lines).of(run).materialize()
+    with pytest.raises(RuntimeError, match="before"):
+        figure.of(run)
+
+    class Unwritten(Figure):
+        pass
+
+    with pytest.raises(NotImplementedError, match="render"):
+        get(Unwritten).of(run).materialize()()
+    # a table of a record the figure is not of, or one the record lacks
+    other = get(Retrain).launch()
+
+    class Stray(Figure):
+        def render(self, runs):
+            return {**curve(), "data": self.source(other, "loss")}
+
+    with pytest.raises(ValueError, match="bind it"):
+        get(Stray).of(run).materialize()()
+    with pytest.raises(ValueError, match="no 'missing'"):
+        get(Lines, {"result": "missing"}).of(run).materialize()()
+    assert get(Lines).figure() is None
+
+
+def test_the_mcp_draws_a_figure(tmp_path):
+    pytest.importorskip("fastmcp")
+    import asyncio
+    import shutil
+
+    from fastmcp import Client
+
+    from machinable.mcp.server import create_server
+
+    project = tmp_path / "project"
+    shutil.copytree(
+        "tests/samples/project",
+        project,
+        ignore=shutil.ignore_patterns("storage", ".machinable.sqlite", "__pycache__"),
+    )
+    (project / "fig_runs.py").write_text(
+        "import numpy as np\nfrom machinable import Interface\n\n\n"
+        "class Run(Interface):\n"
+        "    def __call__(self):\n"
+        "        self.save_result('loss', {'step': np.arange(3), 'loss': np.ones(3)})\n"
+    )
+    (project / "fig_lines.py").write_text(
+        "from machinable import Figure\n\n\n"
+        "class Lines(Figure):\n"
+        "    def render(self, runs):\n"
+        "        return {'layer': [{'data': self.source(r, 'loss'), 'mark': 'line'} "
+        "for r in runs]}\n"
+    )
+    server = create_server(str(project))
+
+    async def main():
+        async with Client(server) as c:
+            run = (await c.call_tool("launch", {"target": "fig_runs"})).data
+            ask = {"figure": "fig_lines", "operands": [run["uuid"]]}
+            drawn = (await c.call_tool("figure", ask)).data
+            again = (await c.call_tool("figure", ask)).data
+            missing = (
+                await c.call_tool("figure", {**ask, "operands": ["fig_lines"]})
+            ).data
+            wrong = (
+                await c.call_tool(
+                    "figure", {"figure": "fig_runs", "operands": [run["uuid"]]}
+                )
+            ).data
+            return run, drawn, again, missing, wrong
+
+    run, drawn, again, missing, wrong = asyncio.run(main())
+    assert drawn["ok"] is True and drawn["cached"] is False
+    assert drawn["kind"] == "figure"
+    name = f"{run['uuid']}.loss"
+    assert drawn["data"] == {name: {"record": run["uuid"], "result": "loss"}}
+    assert again["cached"] is True and again["figure_uuid"] == drawn["figure_uuid"]
+    assert missing["ok"] is False and "no such record" in missing["error"]
+    assert wrong["ok"] is False and "not a Figure" in wrong["error"]

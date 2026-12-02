@@ -446,7 +446,7 @@ class Execution(Interface):
                 return Interface.find_by_id(entry.parent_id, stub=True)
         return getattr(self, "_interface_", None)
 
-    def of(self, interface: Interface | None) -> Self:
+    def bind_interface(self, interface: Interface | None) -> Self:
         """Bind the interface this execution reports for."""
         self._interface_ = interface
         return self
@@ -563,7 +563,7 @@ class Execution(Interface):
         Computed once and persisted alongside the run.
         """
         if interface is not None:
-            self.of(interface)
+            self.bind_interface(interface)
 
         cache_key = self._interface_.id if self._interface_ is not None else self.id
 
@@ -1037,7 +1037,7 @@ class Execution(Interface):
 
         catalog_uuid = interface.uuid
 
-        self.of(interface)
+        self.bind_interface(interface)
         self.computed_resources()
         in_run = _IN_RUN.set(
             _IN_RUN.get() | {cast(str, self.uuid), cast(str, interface.uuid)}
@@ -1322,7 +1322,7 @@ class Execution(Interface):
         self.to_directory(self.local_directory(create=True), relations=False)
         if minted:
             self._capture_manifest()
-        self.of(interface)
+        self.bind_interface(interface)
         self.update_status(status="dispatched")
         return entry
 

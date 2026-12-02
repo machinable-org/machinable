@@ -95,6 +95,10 @@ archives), so they are no longer written. Stores created by earlier versions may
 carry them; they are never deleted and never read, so a store reads identically with or
 without them. `related/metadata.jsonl` is the only edge representation.
 
+### Operands
+
+A record may be *of* other records (a chart of runs, a verdict on them) so its predicate then holds `"operands"`, a list naming them in order, so that what it is of is part of its identity. By default each is the record's uuid, and each of those is also a `uses` edge in the edge log; a kind may key its operands otherwise (an `Inference` by identity key, since its operands are often never materialized). A record without operands has no `"operands"` key, and a lookup that names no operands does not match a record that has them.
+
 ### Notes
 
 `notes.jsonl` are an append-only JSON-lines log, one note per line.
@@ -453,6 +457,12 @@ An `Inference` record (kind `Inference`) answers its question with the result `v
 | `operands` | the identity keys of the records it was asked of, in order |
 
 and the statistics beside them as the inference's method names them (`test`, `p_value`, `statistic`, `alpha`, `n`, …), a statistic that is not a number (NaN) as `null`. A reader finds a verdict as it finds any result. A record written before verdicts were results has the same object in `verdict.json` instead; a reader looks there when the manifest has no `verdict`.
+
+### Figure records
+
+A `Figure` record (kind `Figure`) is a chart over other records, with its output as the result `figure`, i.e. a `figure` that reads their tables by reference, or an `image`. Its operands, the records it draws, are its [operands](#operands): uuids in its predicate, in order, each a `uses` edge, so its identity is the chart (its module) × the encoding (its config) × the records drawn. A spec names another record's table `<uuid>.<result>` by convention; the `data` references are what a reader follows. A reader lists a project's figures by kind and draws each one's `figure` result as Figures and images says; the operands' tables are read where they are.
+
+The corpus `results_store/` has a `Figure` record over two runs, its spec layering both runs' tables.
 
 ### The catalog and caching readers
 

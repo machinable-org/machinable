@@ -6,6 +6,7 @@ __all__ = [
     "PlainConfig",
     "Widget",
     "Inference",
+    "Figure",
     "Execution",
     "Project",
     "Storage",
@@ -29,6 +30,7 @@ from machinable.config import Field, import_ref, resolve_ref
 from machinable.data import Data
 from machinable.discovery import Discovery
 from machinable.execution import Execution
+from machinable.figure import Figure
 from machinable.index import Index
 from machinable.inference import Inference
 from machinable.interface import Interface

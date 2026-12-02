@@ -97,6 +97,27 @@ self.save_result("compared", spec, kind="figure", data={"base": (baseline, "loss
 
 The spec references the table and copies nothing, so a curve over a live table draws what the table holds when it is read. A picture drawn already (a matplotlib PNG, an SVG) is an `image`.
 
+**Figure records.** A chart across runs can be expressed as `Figure`:
+
+```python
+from machinable import Figure
+
+class Curves(Figure):
+    def render(self, runs):           # the runs bound with of()
+        return {"layer": [
+            {"data": self.source(run, "loss"),   # run's table "loss", by reference
+             "mark": "line",
+             "encoding": {"x": {"field": "step"}, "y": {"field": "loss"},
+                          "color": {"datum": run.uuid}}}
+            for run in runs
+        ]}
+
+curves = get(Curves).of(run_a, run_b).launch()
+curves.figure()                       # the spec; its data read the runs' tables
+```
+
+`self.source(record, result)` returns the spec's data source and records which table it reads. `render` may instead save a table of its own first (runs joined with a label) and name it with `self.source(self, "joined")`, or return PNG or SVG bytes, saved as an image. The [altair_figure](/integrations/altair_figure) integration builds the spec with Altair.
+
 **Live results.** `save_result(name, rows, append=True)` adds rows to a table or items to an array or a ragged result while the run goes. Each save writes the data first and the manifest last, and during a run the manifest reads `complete: false` until the run ends (`results_complete()` marks it by hand outside a run). A run's first save replaces the results of the interface's last run. With a remote home, each save reaches the home as it is made, so a machine following it ([storage](./storage.md)) sees them grow.
 
 **Reading elsewhere.** A record indexed from a remote home brings `results.json` and the small json, figure and image results with its catalog. A table's or an array's files come when a read needs them, chunk by chunk: `templates[3]` on a laptop downloads one unit's chunk from the bucket. The server serves them the same way, without importing the interface: `GET /v1/executions/{uuid}/results` and `/results/{name}?item=3` (see [the server](./server.md)).

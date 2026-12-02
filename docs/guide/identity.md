@@ -100,6 +100,18 @@ Two refinements build on this and are covered in
 fields from identity (`Field(identifying=False)`), and referencing objects or other
 interfaces in a way that keeps identity stable.
 
+### Operands
+
+`uses=` records an input but is not part of identity, e.g. `get("eval", uses=ckpt_a)` and `get("eval", uses=ckpt_b)` are the same run. When the input is what the record is about (an evaluation of a checkpoint, a chart of runs, a verdict on them), bind it with `of()`:
+
+```python
+ckpt = get("train").launch()
+evaluation = get("eval").of(ckpt).launch()   # one eval per checkpoint
+evaluation.operands                          # -> [ckpt], also when found again
+```
+
+The operands fold into the predicate as `operands` (their uuids, in order) and each becomes available via `uses`.
+
 ## Finding and matching
 
 Because identity is canonical, finding tracks the computation, not the spelling:

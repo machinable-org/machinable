@@ -32,7 +32,8 @@ Contents:
                             with every kind and encoding, one live
                             (``complete: false``, an append half-written),
                             one an inference's ``verdict``, figures over a
-                            record's own table and a used record's, an image
+                            record's own table and a used record's, an image,
+                            and a ``Figure`` record over two runs
 - ``results_vectors.json``: each result's expected value as JSON, by item and
                             slice, with the files a read of it needs
 - ``notes.json``: ``notes.jsonl`` files → the notes a reader reads (each once,
@@ -979,7 +980,28 @@ def _results_records() -> list[dict[str, Any]]:
             }
         ],
     )
-    records = (done, live, verdict, figures)
+    drawn = ("ResultsDone1", "ResultsLive2")
+    chart = _record(
+        uuid="ResultsChrt5",
+        kind="Figure",
+        module="example.figures.points",
+        resolved={"result": "units", "x": "unit_id"},
+        default={"result": "units", "x": "unit_id"},
+        predicate={"operands": list(drawn)},
+        edges=[
+            {
+                "cached": True,
+                "fn": "uses",
+                "inverse": False,
+                "multiple": True,
+                "name": "Interface.Interface.using",
+                "related_uuid": uuid,
+                "uuid": "ResultsChrt5",
+            }
+            for uuid in drawn
+        ],
+    )
+    records = (done, live, verdict, figures, chart)
     for i, record in enumerate(records):
         record["created_at_ns"] = EPOCH_NS + i * 1_000_000_000
     return list(records)
@@ -992,6 +1014,44 @@ _CORPUS_SVG = (
     '<rect width="10" height="20" fill="#4c78a8"/>'
     '<rect x="20" y="8" width="10" height="12" fill="#f58518"/></svg>\n'
 )
+
+
+def _write_chart(directory: str) -> None:
+    """A ``Figure`` record's output over two runs, as ``Figure`` saves it."""
+    from machinable import results
+    from machinable.figure import FIGURE_RESULT
+
+    pinned = results._token
+    results._token = lambda: "v1"
+    try:
+        results.save(
+            directory,
+            FIGURE_RESULT,
+            {
+                "layer": [
+                    {
+                        "data": {"name": source},
+                        "mark": "point",
+                        "encoding": {
+                            "x": {"field": "unit_id", "type": "ordinal"},
+                            "y": {"datum": i, "type": "quantitative"},
+                        },
+                    }
+                    for i, source in enumerate(
+                        ("ResultsDone1.units", "ResultsLive2.units")
+                    )
+                ]
+            },
+            kind="figure",
+            data={
+                "ResultsDone1.units": {"record": "ResultsDone1", "result": "units"},
+                "ResultsLive2.units": {"record": "ResultsLive2", "result": "units"},
+            },
+            run="RunChart005",
+        )
+        results.set_complete(directory)
+    finally:
+        results._token = pinned
 
 
 def _write_figures(directory: str) -> None:
@@ -1708,6 +1768,8 @@ def generate(directory: str) -> dict:
             _write_verdict(record_dir)
         elif record["uuid"] == "ResultsFigs4":
             _write_figures(record_dir)
+        elif record["kind"] == "Figure":
+            _write_chart(record_dir)
         else:
             _write_results(record_dir, live=record["uuid"] == "ResultsLive2")
         bump_updated_at(record_dir, EPOCH_ISO)

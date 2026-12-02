@@ -902,6 +902,7 @@ class Interface(Jsonable):
         self._markers: dict[str, Any] = {}
         self._cache: dict[str, Any] = {}
         self._kwargs: dict[str, Any] = {}
+        self._operands: list[Interface] = []
 
         Interface._module_ = None
 
@@ -1186,13 +1187,71 @@ class Interface(Jsonable):
         """
         if self.__plain__:
             return {}
-        predicate = self.on_compute_predicate() or {}
+        predicate = dict(self.on_compute_predicate() or {})
+        operands = self._operand_keys()
+        if operands is not None:
+            predicate["operands"] = operands
 
         # apply scopes
         for scope in _connections()["Scope"]:
             predicate.update(scope())
 
         return predicate
+
+    def of(self, *operands: Interface) -> Self:
+        """Bind operands that become part of this interface's identity."""
+        if self.__plain__:
+            raise TypeError(
+                f"{self.module} has a plain config, so nothing but its config "
+                "identifies it: pass its inputs as uses= instead of of()"
+            )
+        if self.is_mounted():
+            raise RuntimeError(
+                f"Bind the operands of {self.module} before it is materialized"
+            )
+        for operand in operands:
+            self.operand_key(operand)  # raises for one that cannot be keyed
+        self._operands = list(operands)
+        used = self.__related__["uses"]
+        known = {u.uuid for u in used}
+        for operand in operands:
+            if operand.uuid is not None and operand.uuid not in known:
+                used.append(operand)
+                known.add(operand.uuid)
+        self._relation_cache["uses"] = True
+        return self
+
+    def operand_key(self, operand: Interface) -> str:
+        """How an operand appears in the predicate."""
+        if not operand.is_mounted() or operand.uuid is None:
+            raise ValueError(
+                f"{self.module} is of records: materialize {operand.module} first"
+            )
+        return operand.uuid
+
+    def _operand_keys(self) -> list[str] | None:
+        """The bound operands' keys."""
+        if self._operands:
+            return [self.operand_key(o) for o in self._operands]
+        if self.is_materialized():
+            stored = (self.__model__.predicate or {}).get("operands")
+            if stored is not None:
+                return list(stored)
+        return None
+
+    @property
+    def operands(self) -> list[Interface]:
+        """The interfaces this one is `of`."""
+        if self._operands or not self.is_materialized():
+            return list(self._operands)
+        stored = (self.__model__.predicate or {}).get("operands") or []
+        used: dict[str, Interface] = {}
+        for use in self.uses or []:
+            try:
+                used.setdefault(self.operand_key(use), use)
+            except ValueError:
+                continue
+        return [used[key] for key in stored if key in used]
 
     def compute_predicate_key(self) -> str:
         """Stable index path segment derived from :meth:`compute_predicate`."""
@@ -2544,7 +2603,13 @@ class Interface(Jsonable):
 
         matching = dict(fingerprint or {})
         matching["predicate"] = candidate.predicate
-        return cls.collect(found).filter(lambda i: i.matches(matching))
+        bound = "operands" in matching["predicate"]
+        return cls.collect(found).filter(
+            lambda i: (
+                i.matches(matching)
+                and (bound or "operands" not in (i.__model__.predicate or {}))
+            )
+        )
 
     @classmethod
     def from_directory(cls, directory: str, stub: bool = False) -> Self:
@@ -3202,7 +3267,7 @@ class Interface(Jsonable):
                 related = self.current_execution_context
 
         related = cast("Execution", related)
-        related.of(self)
+        related.bind_interface(self)
         return related
 
     @property

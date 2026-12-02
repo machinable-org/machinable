@@ -269,6 +269,7 @@ def test_corpus_results_vectors():
         "ResultsLive2",
         "ResultsVerd3",
         "ResultsFigs4",
+        "ResultsChrt5",
     }
     kinds = set()
     for record in records:
@@ -340,6 +341,20 @@ def test_corpus_results_vectors():
         "fake": {"record": "ResultsDone1", "result": "units"}
     }
     assert used["snr_drawn"]["format"] == "svg"
+    # a Figure record: its operands in its predicate, each a uses edge, and
+    # its output the result "figure" over their tables
+    chart = by_uuid["ResultsChrt5"]
+    directory = os.path.join(store, *chart["path"].split("/"))
+    operands = load_file([directory, "model.json"])["predicate"]["operands"]
+    assert load_file([directory, "id.json"])["kind"] == "Figure"
+    assert {
+        edge["related_uuid"]
+        for edge in load_file([directory, "related", "metadata.jsonl"])
+        if edge["fn"] == "uses"
+    } == set(operands)
+    assert chart["results"]["figure"]["data"] == {
+        f"{uuid}.units": {"record": uuid, "result": "units"} for uuid in operands
+    }
     assert "units" in by_uuid["ResultsDone1"]["results"]
 
 

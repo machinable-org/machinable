@@ -1,0 +1,8 @@
+name: altair_figure
+summary: Figures drawn with Altair, saved as Vega-Lite specs over interfaces
+tags: [figures, visualization]
+maintainer: machinable-org
+maintainer_url: https://github.com/machinable-org
+upstream: https://altair-viz.github.io
+requires: [altair, pandas, vl-convert-python]
+status: active

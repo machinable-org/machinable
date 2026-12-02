@@ -1,5 +1,6 @@
 import os
 
+import pytest
 from pydantic import BaseModel
 
 from machinable import Execution, Interface, Project, Scope, get
@@ -496,3 +497,40 @@ def test_interface_update(tmp_storage):
     assert r.config._update_.a == 1
     assert r.config._default_ == {}
     assert r.config._version_ == [{"a": 1}]
+
+
+class Checkpoint(Interface):
+    class Config(BaseModel):
+        seed: int = 0
+
+    def __call__(self):
+        pass
+
+
+class Evaluation(Interface):
+    def __call__(self):
+        pass
+
+
+def test_of_makes_what_a_record_is_of_part_of_its_identity(tmp_storage):
+    a = get(Checkpoint, {"seed": 1}).launch()
+    b = get(Checkpoint, {"seed": 2}).launch()
+    # nothing bound: no operands in the predicate, as before of() existed
+    assert get(Evaluation).predicate == {}
+
+    of_a = get(Evaluation).of(a).launch()
+    of_b = get(Evaluation).of(b).launch()
+    assert of_a.uuid != of_b.uuid
+    assert of_a.predicate == {"operands": [a.uuid]}
+    assert [u.uuid for u in of_a.uses] == [a.uuid]
+    # the same operands find the same record; none find neither
+    assert get(Evaluation).of(a).launch().uuid == of_a.uuid
+    assert not get(Evaluation).is_mounted()
+
+    found = Interface.find_by_id(of_a.uuid)
+    assert [o.uuid for o in found.operands] == [a.uuid]
+    assert found.predicate == of_a.predicate
+    with pytest.raises(RuntimeError, match="before"):
+        found.of(b)
+    with pytest.raises(ValueError, match="materialize"):
+        get(Evaluation).of(get(Checkpoint, {"seed": 3}))

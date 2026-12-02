@@ -80,6 +80,51 @@ def _infer_tool(ctx: MCPContext, name: str, config: dict, operand_specs: list) -
             return {"ok": False, "needs": str(miss)}
 
 
+def _figure_tool(ctx: MCPContext, module: str, config: dict, specs: list) -> dict:
+    import machinable
+    from machinable.figure import FIGURE_RESULT, Figure
+    from machinable.interface import Interface
+
+    def record(spec: Any) -> Interface:
+        if isinstance(spec, str):
+            found = Interface.find_by_id(spec)
+            if found is not None:
+                return found
+            return _resolve_operand(spec, None)
+        return _resolve_operand(*spec)
+
+    with ctx.bind():
+        operands = [record(s) for s in specs]
+        missing = [_operand_label(o) for o in operands if not o.is_mounted()]
+        if missing:
+            return {"ok": False, "error": f"no such record(s) yet: {missing}"}
+        figure = machinable.get(module, config or {})
+        if not isinstance(figure, Figure):
+            return {"ok": False, "error": f"{module} is not a Figure"}
+        try:
+            figure.of(*operands).materialize()
+            output = figure.figure()
+            cached = output is not None
+            if not cached:
+                figure()
+        except NotImplementedError as miss:
+            return {"ok": False, "needs": str(miss)}
+        entry = (figure.results_manifest() or {})["results"][FIGURE_RESULT]
+        found: dict[str, Any] = {
+            "ok": True,
+            "cached": cached,
+            "figure_uuid": figure.uuid,
+            "kind": entry["kind"],
+            "operands": [_operand_label(o) for o in operands],
+        }
+        if entry["kind"] == "figure":
+            found["spec"] = figure.figure()
+            found["data"] = entry["data"]
+        else:
+            found["format"] = entry["format"]
+        return found
+
+
 def functions(ctx: MCPContext) -> dict[str, Callable[..., Any]]:
     """The MCP's tools bound to ``ctx``, by name: what :func:`register_tools` serves.
 
@@ -466,6 +511,20 @@ def functions(ctx: MCPContext) -> dict[str, Callable[..., Any]]:
                 "error": f"unknown inference {inference!r}; known: {sorted(CATALOG)}",
             }
         return _infer_tool(ctx, inference, options or {}, operands)
+
+    # ---- figures ------------------------------------------------------------
+
+    @tool
+    def figure(figure: str, operands: list, options: dict | None = None) -> dict:
+        """Draw a ``Figure`` module over records, or return it drawn already.
+
+        ``figure`` is the module of a ``Figure`` subclass, ``options`` its
+        config (the encoding); each operand is a record uuid, a module or
+        ``[module, version]`` of a record already run. A figure is a record
+        that uses its operands, cached on chart × encoding × operands. Returns
+        the spec (with its tables by reference) or, for an image, its format.
+        """
+        return _figure_tool(ctx, figure, options or {}, operands)
 
     # ---- widget -------------------------------------------------------------
 

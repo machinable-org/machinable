@@ -4,9 +4,9 @@ An ``Inference`` is an ``Interface``, parallel to ``Slurm(Execution)``:
 
 * the **subclass** is the *question* (``Outperforms``, ``BeatsBaseline``, ``Ranks``);
 * the **Config** is the *method* (``test``, ``alpha``, ``quantity``);
-* the **operands** are the *subjects*, i.e. the interfaces being compared, supplied via
-  :meth:`of` and folded into the predicate (by config identity) so the verdict's
-  identity is ``method × operands``.
+* the **operands** are the *subjects*, i.e. the interfaces being compared, bound with
+  :meth:`~machinable.Interface.of` and folded into the predicate (by config identity,
+  see :meth:`operand_key`) so the verdict's identity is ``method × operands``.
 
 machinable ships only this contract. Concrete inferences, along with their statistics
 (scipy/statsmodels), effect sizes, and any multiple-comparison correction, live in
@@ -72,29 +72,12 @@ class Inference(Interface):
     # "scalar" (one number) or "series" (a curve); the inference composes the sample.
     requires: str = "scalar"
 
-    def __init__(
-        self,
-        version=None,
-        uses=None,
-        derived_from: Interface | None = None,
-    ) -> None:
-        super().__init__(version=version, uses=uses, derived_from=derived_from)
-        self._operands: list[Interface] = []
+    def operand_key(self, operand: Interface) -> str:
+        """An operand by its config identity, not its record id.
 
-    def of(self, *operands: Interface) -> Inference:
-        """Bind the operand interfaces this inference operates on (the subjects)."""
-        self._operands = list(operands)
-        return self
-
-    def on_compute_predicate(self) -> dict:
-        # Operands identify this inference within its method class. Aggregates are
-        # typically ephemeral (never materialized → no uuid), so reference them by
-        # config identity, which is stable and computable without materialization.
-        """Folds the operands (by config identity) into the verdict's identity."""
-        return {"operands": [self._operand_id(o) for o in self._operands]}
-
-    @staticmethod
-    def _operand_id(operand: Interface) -> str:
+        Aggregates are typically ephemeral (never materialized, so without a
+        record id); config identity is stable and computable without them.
+        """
         return operand.catalog_identity_key()
 
     def units(self, operand: Interface) -> list[Interface]:
@@ -143,9 +126,9 @@ class Inference(Interface):
 
     def __call__(self) -> dict:
         """Resolve the operand samples, compute the verdict, and persist it."""
-        samples = [self.resolve(operand) for operand in self._operands]
+        samples = [self.resolve(operand) for operand in self.operands]
         verdict = dict(self.test(samples))
-        verdict.setdefault("operands", [self._operand_id(o) for o in self._operands])
+        verdict.setdefault("operands", [self.operand_key(o) for o in self.operands])
         verdict = verdict_value(verdict)
         self.save_result(VERDICT_RESULT, verdict, kind="json")
         return verdict

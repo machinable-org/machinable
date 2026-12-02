@@ -26,6 +26,7 @@ first-try code correct.
 | --- | --- |
 | `outperforms` / `differs` / `beats_baseline` / `ranks` / `converges_faster` | the scientific vocabulary → a verdict |
 | `infer(inference, operands, options)` | run any catalog inference by name |
+| `figure(figure, operands, options)` | draw a `Figure` module over records (cached per chart × encoding × records): its Vega-Lite spec, tables by reference |
 | `quantity(operand, name)` | probe an accessor: its value(s), or the contract naming what to write |
 
 **Widget**: `read_widget_result`, `list_widgets`.

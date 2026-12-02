@@ -651,6 +651,16 @@ def _figure_sources(spec: Any, path: str = "spec") -> Iterator[tuple[str, Any]]:
             yield from _figure_sources(value, f"{path}[{i}]")
 
 
+def source_names(spec: Any) -> list[str]:
+    """The names of a figure spec's data sources, in order, each once."""
+    names: list[str] = []
+    for _, source in _figure_sources(spec):
+        if isinstance(source, Mapping) and isinstance(source.get("name"), str):
+            if source["name"] not in names:
+                names.append(source["name"])
+    return names
+
+
 def figure_data(
     spec: Any,
     data: Mapping[str, Any],
