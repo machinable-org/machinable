@@ -2,14 +2,17 @@
 
 The format's results extension (``docs/design/format.md``, "Results"): a
 record's results are files under ``results/``, declared in a manifest
-(``results.json``) that names each result, its kind and its file. Four kinds:
+(``results.json``) that names each result, its kind and its file. Six kinds:
 
 - ``json``: one JSON value (a summary), one file;
 - ``table``: columns of one length, a zarr v3 group of 1-D arrays;
 - ``array``: an n-d zarr v3 array, an item being an index along its first axis;
 - ``ragged``: items of different lengths, a zarr v3 group of ``values`` (1-D)
   and ``offsets`` (``items + 1``), item ``i`` being
-  ``values[offsets[i]:offsets[i + 1]]``.
+  ``values[offsets[i]:offsets[i + 1]]``;
+- ``figure``: a Vega-Lite spec whose data are declared tables, of this record
+  or of a record it uses, by reference (the entry's ``data``);
+- ``image``: a PNG or SVG file, a figure drawn already.
 
 The zarr arrays use a small subset of zarr v3 (a regular chunk grid, the
 ``bytes`` or ``vlen-utf8`` codec and optionally ``gzip``) that this module
@@ -46,7 +49,14 @@ if TYPE_CHECKING:
 RESULTS_FILENAME = "results.json"
 RESULTS_DIRECTORY = "results"
 RESULTS_VERSION = 1
-KINDS = ("json", "table", "array", "ragged")
+KINDS = ("json", "table", "array", "ragged", "figure", "image")
+# kinds written whole, in one file: replaced, never appended to, and carried by
+# a catalog (up to its size limit) rather than read on demand
+WHOLE_KINDS = ("json", "figure", "image")
+IMAGE_FORMATS = ("png", "svg")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# keys a figure's spec may not have at any depth: they load from elsewhere
+FIGURE_FORBIDDEN_KEYS = ("url", "href", "datasets")
 NUMERIC_DTYPES = (
     "bool",
     "int8",
@@ -460,6 +470,8 @@ def infer_kind(value: Any) -> str:
     """The kind a value is saved as when none is given."""
     if _is_dataframe(value):
         return "table"
+    if isinstance(value, bytes | bytearray):
+        return "image"
     module = type(value).__module__
     if module == "numpy" and type(value).__name__ == "ndarray":
         return "array" if value.ndim > 0 else "json"
@@ -590,6 +602,155 @@ def _remove(directory: str, names: list[str]) -> None:
             parent = os.path.dirname(parent)
 
 
+def used_records(directory: str) -> set[str]:
+    """The records the record in ``directory`` uses, from its edge log."""
+    used: set[str] = set()
+    try:
+        with open(os.path.join(directory, "related", "metadata.jsonl"), "rb") as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return used
+    for line in lines:
+        try:
+            edge = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(edge, dict)
+            and edge.get("fn") == "uses"
+            and not edge.get("inverse")
+            and isinstance(edge.get("related_uuid"), str)
+        ):
+            used.add(edge["related_uuid"])
+    return used
+
+
+def _figure_sources(spec: Any, path: str = "spec") -> Iterator[tuple[str, Any]]:
+    """Each data source of a Vega-Lite spec (a ``data`` value), with its path.
+
+    Refuses the keys that load from elsewhere (``url``, ``href``, ``datasets``)
+    wherever they are, except under ``usermeta`` (free-form, never read).
+    """
+    if isinstance(spec, Mapping):
+        for key, value in spec.items():
+            where = f"{path}.{key}"
+            if key == "usermeta":
+                continue
+            if key in FIGURE_FORBIDDEN_KEYS:
+                raise ResultError(
+                    f"A figure's spec is data that names its tables; '{where}' "
+                    "would load from elsewhere"
+                )
+            if key == "data":
+                yield where, value
+                if isinstance(value, Mapping):
+                    continue
+            yield from _figure_sources(value, where)
+    elif isinstance(spec, list | tuple):
+        for i, value in enumerate(spec):
+            yield from _figure_sources(value, f"{path}[{i}]")
+
+
+def figure_data(
+    spec: Any,
+    data: Mapping[str, Any],
+    declared: Mapping[str, Any],
+    used: set[str],
+) -> dict[str, dict[str, str]]:
+    """A figure's data references, checked: each source name and its table.
+
+    Every data source of ``spec`` is ``{"name": ...}`` (a ``format`` beside it
+    is allowed); the name reads the table ``data`` gives it, or this record's
+    table of the same name. A table of this record must be declared already
+    (in ``declared``); another record's must be one this record uses.
+    """
+    if not isinstance(spec, Mapping):
+        raise ResultError("A figure is a Vega-Lite spec, a JSON object")
+    names: list[str] = []
+    for where, source in _figure_sources(spec):
+        if source is None:
+            continue  # a view without data of its own reads its parent's
+        if (
+            not isinstance(source, Mapping)
+            or not isinstance(source.get("name"), str)
+            or set(source) - {"name", "format"}
+        ):
+            raise ResultError(
+                f"'{where}' must name a table ({{\"name\": ...}}); a figure's "
+                "data are tables, never inline values or URLs"
+            )
+        if source["name"] not in names:
+            names.append(source["name"])
+    if not names:
+        raise ResultError("A figure's spec names no data")
+    unused = set(data) - set(names)
+    if unused:
+        raise ResultError(f"Data {sorted(unused)} are not used by the spec")
+    references: dict[str, dict[str, str]] = {}
+    for source in names:
+        target = data.get(source, source)
+        if isinstance(target, str):
+            target = {"result": target}
+        if not isinstance(target, Mapping) or not isinstance(target.get("result"), str):
+            raise ResultError(
+                f"Data '{source}' must be a result name or "
+                "{'record': <uuid>, 'result': <name>}"
+            )
+        if set(target) - {"record", "result"}:
+            raise ResultError(f"Data '{source}': only 'record' and 'result'")
+        check_name(target["result"])
+        record = target.get("record")
+        if record is None:
+            entry = declared.get(target["result"])
+            if not isinstance(entry, Mapping) or entry.get("kind") != "table":
+                raise ResultError(
+                    f"Data '{source}' reads '{target['result']}', which is not a "
+                    "table of this record (save it first)"
+                )
+            references[source] = {"result": target["result"]}
+        else:
+            if not isinstance(record, str) or record not in used:
+                raise ResultError(
+                    f"Data '{source}' reads record {record!r}, which this record "
+                    "does not use"
+                )
+            references[source] = {"record": record, "result": target["result"]}
+    return references
+
+
+def image_bytes(value: Any) -> tuple[bytes, str]:
+    """An image's bytes and format (``png`` or ``svg``), told by its content."""
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    if not isinstance(value, bytes | bytearray):
+        raise ResultError("An image is PNG or SVG bytes (or SVG text)")
+    value = bytes(value)
+    if value.startswith(PNG_SIGNATURE):
+        return value, "png"
+    head = value[:4096].decode("utf-8", "replace").lstrip("\ufeff \t\r\n")
+    if head.startswith("<svg") or (
+        head.startswith(("<?xml", "<!--", "<!DOCTYPE")) and "<svg" in head
+    ):
+        return value, "svg"
+    raise ResultError("An image is PNG or SVG; this is neither")
+
+
+def read_image(directory: str, entry: dict, fetch: Fetch | None = None) -> bytes:
+    """An image result's bytes."""
+    file = entry["file"]
+    path = os.path.join(directory, *file.split("/"))
+    if fetch is not None and not os.path.isfile(path):
+        fetch([file])
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError as ex:
+        raise ResultError(
+            f"'{file}' is not there (the result was replaced since its manifest"
+            " was read; read it again)"
+        ) from ex
+
+
 def save(
     directory: str,
     name: str,
@@ -603,9 +764,15 @@ def save(
     units: str | Mapping[str, str] | None = None,
     description: str | None = None,
     compression: str | None = None,
+    data: Mapping[str, Any] | None = None,
     run: str | None = None,
 ) -> Written:
     """Save result ``name`` into the record at ``directory``.
+
+    A figure's ``data`` maps the names its spec's data sources use to the
+    tables they read: ``"<result>"`` or ``{"result": ...}`` a table of this
+    record, ``{"record": <uuid>, "result": ...}`` one of a record this one
+    uses; a source not in ``data`` reads this record's table of its name.
 
     The data is written first, the manifest last. ``run`` is the run-record
     writing it: the first save of a run starts the manifest afresh (the
@@ -636,8 +803,14 @@ def save(
         raise ResultError(
             f"Cannot append a {kind} to result '{name}', a {previous.get('kind')}"
         )
-    if append and previous is not None and kind == "json":
-        raise ResultError("json results are replaced, not appended to")
+    if append and previous is not None and kind in WHOLE_KINDS:
+        raise ResultError(f"{kind} results are replaced, not appended to")
+    if kind != "figure" and data is not None:
+        raise ResultError("Only a figure has data references")
+    if kind == "figure":
+        references = figure_data(
+            value, data or {}, manifest["results"], used_records(directory)
+        )
     if append and previous is not None:
         entry = _append(directory, previous, value, written)
     else:
@@ -653,6 +826,8 @@ def save(
             compression=compression,
             append=append,
         )
+        if kind == "figure":
+            entry["data"] = references
         if previous is not None:
             stale.append(previous)
     if description is not None:
@@ -718,11 +893,17 @@ def _write_new(
     compression: str | None,
     append: bool = False,
 ) -> dict:
-    if kind == "json":
+    if kind in ("json", "figure"):
         file = _fresh_file(name, "json")
         _write_bytes(os.path.join(directory, *file.split("/")), _json_bytes(value))
         written.files.append(file)
-        return {"kind": "json", "file": file}
+        return {"kind": kind, "file": file}
+    if kind == "image":
+        image, image_format = image_bytes(value)
+        file = _fresh_file(name, image_format)
+        _write_bytes(os.path.join(directory, *file.split("/")), image)
+        written.files.append(file)
+        return {"kind": "image", "file": file, "format": image_format}
     numpy = _numpy()
     file = _fresh_file(name, "zarr")
     if isinstance(chunks, int):
@@ -1048,8 +1229,10 @@ def read_json(directory: str, entry: dict, fetch: Fetch | None = None) -> Any:
 def read(directory: str, entry: dict, fetch: Fetch | None = None) -> Any:
     """The value of a result: lazily for arrays and ragged results."""
     kind = entry.get("kind")
-    if kind == "json":
+    if kind in ("json", "figure"):
         return read_json(directory, entry, fetch)
+    if kind == "image":
+        return read_image(directory, entry, fetch)
     if kind == "table":
         return read_table(directory, entry, fetch)
     if kind == "array":
@@ -1085,7 +1268,18 @@ def data_files(manifest: dict | None) -> list[str]:
     return [
         str(e["file"]).strip("/")
         for e in manifest.get("results", {}).values()
-        if isinstance(e, dict) and e.get("kind") != "json" and e.get("file")
+        if isinstance(e, dict) and e.get("kind") not in WHOLE_KINDS and e.get("file")
+    ]
+
+
+def whole_files(manifest: dict | None) -> list[str]:
+    """The files of the results written whole (json, figure, image)."""
+    if not manifest:
+        return []
+    return [
+        str(e["file"]).strip("/")
+        for e in manifest.get("results", {}).values()
+        if isinstance(e, dict) and e.get("kind") in WHOLE_KINDS and e.get("file")
     ]
 
 

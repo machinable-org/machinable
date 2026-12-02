@@ -9,6 +9,7 @@ into the (gitignored) ``tests/corpus/`` on the first test run and can be
 regenerated at any time with ``python -m machinable.corpus``.
 """
 
+import base64
 import json
 import os
 
@@ -267,6 +268,7 @@ def test_corpus_results_vectors():
         "ResultsDone1",
         "ResultsLive2",
         "ResultsVerd3",
+        "ResultsFigs4",
     }
     kinds = set()
     for record in records:
@@ -285,7 +287,13 @@ def test_corpus_results_vectors():
                 continue
             kinds.add(entry["kind"])
             value = results.read(directory, entry)
+            if entry["kind"] == "image":
+                assert entry["format"] == expected["format"]
+                assert base64.b64encode(value).decode() == expected["value"]
+                continue
             assert results.to_json(value) == expected["value"], name
+            if entry["kind"] == "figure":
+                assert entry["data"] == expected["data"]
             for item in expected.get("items", []):
                 i = item["item"]
                 assert results.to_json(value[i]) == item["value"]
@@ -323,6 +331,16 @@ def test_corpus_results_vectors():
     value = verdict["results"]["verdict"]["value"]
     assert value["holds"] is True and value["claim"]
     assert value["effect_size"] is None
+    # figures read tables by reference: their own record's, or a used record's
+    by_uuid = {r["uuid"]: r for r in records}
+    own = by_uuid["ResultsDone1"]["results"]["snr_by_unit"]
+    assert own["data"] == {"units": {"result": "units"}}
+    used = by_uuid["ResultsFigs4"]["results"]
+    assert used["snr_compared"]["data"] == {
+        "fake": {"record": "ResultsDone1", "result": "units"}
+    }
+    assert used["snr_drawn"]["format"] == "svg"
+    assert "units" in by_uuid["ResultsDone1"]["results"]
 
 
 def test_corpus_notes_vectors():

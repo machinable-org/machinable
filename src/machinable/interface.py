@@ -14,7 +14,7 @@ import shlex
 import sys
 import threading
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
@@ -3004,13 +3004,19 @@ class Interface(Jsonable):
         units: str | dict[str, str] | None = None,
         description: str | None = None,
         compression: str | None = None,
+        data: Mapping[str, Any] | None = None,
     ) -> str:
         """Save ``value`` as result ``name`` of this record; the path of its file.
 
         The kind follows the value unless ``kind`` says otherwise: a numpy
         array is an ``array`` (its items along the first axis), a mapping of
         numpy columns or a DataFrame a ``table``, a list of 1-D numpy arrays
-        ``ragged`` (items of different lengths), anything else ``json``.
+        ``ragged`` (items of different lengths), bytes an ``image`` (PNG or
+        SVG), anything else ``json``. ``kind="figure"`` saves a Vega-Lite spec
+        whose data sources (``{"name": ...}``) read declared tables: this
+        record's table of that name, or as ``data`` maps it, ``{"source":
+        "table"}`` or ``{"source": (used, "table")}`` with ``used`` a record
+        this one uses (an interface or its uuid).
         ``append=True`` adds rows to a table, items to an array or a ragged
         result (a run's results growing live). ``chunks`` sets the rows per
         chunk (an array's chunk shape); by default a chunk fits the data (its
@@ -3036,11 +3042,22 @@ class Interface(Jsonable):
             if cast(str, self.uuid) in _IN_RUN.get()
             else None
         )
+        references = None
+        if data is not None:
+            references = {}
+            for source, target in data.items():
+                if isinstance(target, tuple):
+                    record, table = target
+                    if isinstance(record, Interface):
+                        record = record.uuid
+                    target = {"record": record, "result": table}
+                references[source] = target
         written = results.save(
             directory,
             name,
             value,
             kind=kind,
+            data=references,
             append=append,
             chunks=chunks,
             dims=dims,

@@ -1,4 +1,4 @@
-"""Results as files: results.json, the four kinds, reading them elsewhere and live."""
+"""Results as files: results.json, the kinds, reading them elsewhere and live."""
 
 import contextlib
 import json

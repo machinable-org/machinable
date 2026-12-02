@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import contextvars
 import inspect
@@ -1181,8 +1182,13 @@ def serve_result(
         **described,
     }
     try:
-        if kind == "json":
+        if kind in ("json", "figure"):
+            # a figure's value is its spec; its data references are in the entry
             payload["value"] = results.read_json(directory, described, fetch)
+            return payload
+        if kind == "image":
+            image = results.read_image(directory, described, fetch)
+            payload["data"] = base64.b64encode(image).decode("ascii")
             return payload
         if kind == "table":
             if item is not None:

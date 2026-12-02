@@ -378,6 +378,8 @@ A run's results are files in its record, declared in a manifest, so any implemen
 | `table` | a zarr v3 group, one 1-D array per column at `<file>/<column>` | `rows`; `columns`, in order: `name`, `dtype`, optional `units`, `description` | row `i` |
 | `array` | a zarr v3 array, at least 1-D | `dtype`, `shape`, `chunks`, optional `dims` | `array[i]`, along the first axis |
 | `ragged` | a zarr v3 group of `values` (1-D, `dtype`) and `offsets` (1-D `int64`, `items + 1` long, starting at 0) | `dtype`, `items`, `length` (of `values`), optional `index` (names the items) | `values[offsets[i]:offsets[i+1]]` |
+| `figure` | a Vega-Lite spec, a JSON file (UTF-8) | `data`: each data source's table (see Figures and images) | |
+| `image` | a PNG or SVG file | `format`: `png` or `svg` | |
 
 Items are positions. Results describing the same things list them in one order, and a table column carries their labels (`unit_id`); a query that is not an item stays a result method.
 
@@ -405,7 +407,7 @@ A Reader reads `results.json`, then each result from its files:
 
 1. **No further than the manifest.** A table reads `rows` rows, an array `shape[0]` items, a ragged result `items` items and `length` values, whatever the arrays' `zarr.json` says: while a run appends, the data and `zarr.json` run ahead of the manifest.
 2. **By item, by chunk.** Item `i` of an array is the chunks with first index `i // chunks[0]` (all of them along the other axes); of a ragged result, `offsets[i]` and `offsets[i+1]` (the one or two `offsets` chunks holding them), then the `values` chunks covering that range. A table's rows `[a, b)` are the chunks covering them in each column.
-3. **As JSON** (the server, the corpus): a json result is its value; a table an object of column name to list; an array nested lists; a ragged result a list of lists. NaN and infinities are `null`, and a `float32` is the `float64` of the same value (`0.1f` is `0.10000000149011612`).
+3. **As JSON** (the server, the corpus): a json result is its value, a figure its spec; a table an object of column name to list; an array nested lists; a ragged result a list of lists; an image its bytes, base64-encoded. NaN and infinities are `null`, and a `float32` is the `float64` of the same value (`0.1f` is `0.10000000149011612`).
 
 The corpus (`results_store/`, `results_vectors.json`) has a record with every kind, data type, codec and a missing chunk, and a live record whose arrays hold an append the manifest does not declare yet. Its vectors give each result's value, single items and slices as JSON, with the record files reading each needs.
 
@@ -417,6 +419,28 @@ Only the run's payload writes its record's results (the single-writer rule), in 
 - **Appending** (rows to a table, items to an array or a ragged result) keeps the `file`: chunks wholly within the earlier length never change, and the partial last chunk is rewritten whole (atomically, so a reader sees the old chunk or the new one, both right up to the length it read).
 
 A remote home receives each save as it is made, in the same order, during the run too, and the store's catalog log names the record again, so a machine that follows the home sees results grow.
+
+### Figures and images
+
+A `figure` is a [Vega-Lite](https://vega.github.io/vega-lite/) spec, written as canonical JSON. A spec is data and draws only tables the record declares:
+
+- **Every data source is named.** Wherever the spec has a `data` (a view, a layer, a
+  lookup's `from`), it is `{"name": <source>}`, optionally with a `format`, or `null`
+  (a view reading its parent's data). Inline `values` and generators are not allowed.
+- **Nothing loads from elsewhere.** No key `url`, `href` or `datasets` at any depth,
+  except under `usermeta`.
+- **Each source reads a declared table**, as the entry's `data` says, by source name:
+  `{"result": <name>}`, a table of this record, or `{"record": <uuid>, "result": <name>}`,
+  a table of a record this one uses (a `uses` edge in its edge log). The writer lists
+  every source the spec names.
+
+A reader draws a figure with Vega's interpreter (no `eval`), binding each named source to the rows of its table, read as JSON (Reading, 3). A reference holds no copy, so a figure over a run that is still writing its table draws what the table holds when read; a figure that needs data no table holds (runs joined with a label, which Vega-Lite cannot union) declares that table itself. machinable checks the rules when a figure is saved: a table of the same record must be declared before the figure, and a record referred to must be used.
+
+An `image` is a figure drawn already, PNG or SVG; its `format` comes from its content (the PNG signature, or an SVG root element). A reader shows an SVG as an image, never inline in its own page, so scripts in it do not run and nothing it links is loaded.
+
+Figures and images are written whole like json results: replaced, never appended to, and carried by a catalog up to `catalog_max_bytes`.
+
+The corpus `results_store/` has a figure over its record's own table, one over a used record's table, and an SVG image.
 
 ### Verdicts
 
@@ -432,7 +456,7 @@ and the statistics beside them as the inference's method names them (`test`, `p_
 
 ### The catalog and caching readers
 
-`results.json` always comes with a record's catalog, and json results do up to `catalog_max_bytes`. Tables, arrays and ragged results never do: their files are fetched by name when a read needs them, chunk by chunk. A reader that keeps fetched files across updates of the manifest drops, when a newer manifest arrives:
+`results.json` always comes with a record's catalog, and json, figure and image results do up to `catalog_max_bytes`. Tables, arrays and ragged results never do: their files are fetched by name when a read needs them, chunk by chunk. A reader that keeps fetched files across updates of the manifest drops, when a newer manifest arrives:
 
 - the files of a result whose `file` is no longer in the manifest (replaced or gone);
 - of a result appended to, each array's `zarr.json` and the chunks whose first index `j` reaches past the length the reader had read, `(j + 1) * chunks[0]` greater than it.

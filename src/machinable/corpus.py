@@ -31,7 +31,8 @@ Contents:
 - ``results_store/``: records with declared results (``results.json``), one
                             with every kind and encoding, one live
                             (``complete: false``, an append half-written),
-                            one an inference's ``verdict``
+                            one an inference's ``verdict``, figures over a
+                            record's own table and a used record's, an image
 - ``results_vectors.json``: each result's expected value as JSON, by item and
                             slice, with the files a read of it needs
 - ``notes.json``: ``notes.jsonl`` files → the notes a reader reads (each once,
@@ -45,6 +46,7 @@ implementation checked against a Python-generated corpus), not longitudinal.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -960,9 +962,71 @@ def _results_records() -> list[dict[str, Any]]:
         default={"quantity": "objective", "baseline": 0.0, "alpha": 0.05},
         predicate=operands,
     )
-    for i, record in enumerate((done, live, verdict)):
+    figures = _record(
+        uuid="ResultsFigs4",
+        module="example.compare",
+        resolved={"of": "sorts"},
+        default={"of": "sorts"},
+        edges=[
+            {
+                "cached": True,
+                "fn": "uses",
+                "inverse": False,
+                "multiple": True,
+                "name": "Interface.Interface.using",
+                "related_uuid": "ResultsDone1",
+                "uuid": "ResultsFigs4",
+            }
+        ],
+    )
+    records = (done, live, verdict, figures)
+    for i, record in enumerate(records):
         record["created_at_ns"] = EPOCH_NS + i * 1_000_000_000
-    return [done, live, verdict]
+    return list(records)
+
+
+# an image as any plotting library writes it
+_CORPUS_SVG = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">'
+    '<rect width="10" height="20" fill="#4c78a8"/>'
+    '<rect x="20" y="8" width="10" height="12" fill="#f58518"/></svg>\n'
+)
+
+
+def _write_figures(directory: str) -> None:
+    """A figure over a used record's table, and an SVG image."""
+    from machinable import results
+
+    pinned = results._token
+    results._token = lambda: "v1"
+    try:
+        results.save(
+            directory,
+            "snr_compared",
+            {
+                "layer": [
+                    {
+                        "data": {"name": "fake"},
+                        "mark": "point",
+                        "encoding": {
+                            "x": {"field": "unit_id", "type": "ordinal"},
+                            "y": {"field": "snr", "type": "quantitative"},
+                        },
+                    },
+                    {
+                        "data": {"name": "fake"},
+                        "mark": "rule",
+                        "encoding": {"y": {"aggregate": "mean", "field": "snr"}},
+                    },
+                ]
+            },
+            kind="figure",
+            data={"fake": {"record": "ResultsDone1", "result": "units"}},
+        )
+        results.save(directory, "snr_drawn", _CORPUS_SVG.encode("utf-8"))
+    finally:
+        results._token = pinned
 
 
 # the identity key of the operand the corpus verdict was asked of
@@ -1082,6 +1146,21 @@ def _write_results(directory: str, live: bool) -> None:
             chunks=2,
             units={"snr": "1", "amplitude": "uV"},
         )
+        # a figure over this record's own table
+        results.save(
+            directory,
+            "snr_by_unit",
+            {
+                "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+                "data": {"name": "units"},
+                "mark": "bar",
+                "encoding": {
+                    "x": {"field": "unit_id", "type": "ordinal"},
+                    "y": {"field": "snr", "type": "quantitative"},
+                },
+            },
+            kind="figure",
+        )
         results.save(
             directory,
             "templates",
@@ -1180,7 +1259,8 @@ def results_vectors(directory: str) -> dict:
     """Each result of ``directory``'s records as JSON, as a conformant reader reads it.
 
     ``value`` the whole result (a table's columns by name, an array as nested
-    lists, a ragged result as a list of lists, NaN as null); ``items`` single
+    lists, a ragged result as a list of lists, NaN as null, a figure its spec
+    with its ``data`` references beside it, an image base64); ``items`` single
     items with the record files reading one needs (``zarr.json`` and chunks;
     a chunk absent from the record reads as the fill value); ``slices`` rows
     or items ``[start, stop)``.
@@ -1199,11 +1279,14 @@ def results_vectors(directory: str) -> dict:
                 expected[name] = {"kind": kind, "read": False}
                 continue
             value = results.read(record_dir, entry)
-            vector: dict[str, Any] = {
-                "kind": kind,
-                "read": True,
-                "value": results.to_json(value),
-            }
+            vector: dict[str, Any] = {"kind": kind, "read": True}
+            if kind == "image":
+                vector["format"] = entry["format"]
+                vector["value"] = base64.b64encode(value).decode("ascii")
+            else:
+                vector["value"] = results.to_json(value)
+            if kind == "figure":
+                vector["data"] = entry["data"]
             if kind == "table":
                 stop = min(4, int(entry["rows"]))
                 vector["slices"] = [
@@ -1623,6 +1706,8 @@ def generate(directory: str) -> dict:
         record_dir = _write_record(results_store, record, {})
         if record["kind"] == "Inference":
             _write_verdict(record_dir)
+        elif record["uuid"] == "ResultsFigs4":
+            _write_figures(record_dir)
         else:
             _write_results(record_dir, live=record["uuid"] == "ResultsLive2")
         bump_updated_at(record_dir, EPOCH_ISO)

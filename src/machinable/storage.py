@@ -29,6 +29,7 @@ from machinable.results import (
     is_data_file,
     read_manifest,
     stale_files,
+    whole_files,
 )
 from machinable.types import VersionType
 from machinable.utils import (
@@ -703,7 +704,7 @@ class Storage(Interface):
                 _unlink(os.path.join(directory, *name.split("/")))
             on_demand = data_files(new)
             if own is not None:
-                own.update(_json_results(new))
+                own.update(whole_files(new))
         # updated_at last: a copy that has the home's has the rest of it
         for name, (size, _) in sorted(
             files.items(), key=lambda f: (f[0] == UPDATED_AT_FILENAME, f[0])
@@ -1191,17 +1192,6 @@ def _is_data_record(model: bytes | None) -> bool:
     except (ValueError, AttributeError):
         return False
     return isinstance(inherits, list) and "machinable.data" in inherits
-
-
-def _json_results(manifest: dict | None) -> builtins.list[str]:
-    """The files of the json results a manifest declares."""
-    if not manifest:
-        return []
-    return [
-        str(e["file"]).strip("/")
-        for e in manifest.get("results", {}).values()
-        if isinstance(e, dict) and e.get("kind") == "json" and e.get("file")
-    ]
 
 
 def _read_local(path: str) -> bytes | None:

@@ -67,6 +67,8 @@ The value decides the kind, or pass `kind=`:
 | a mapping of numpy columns, a DataFrame | `table` | a dict of numpy columns |
 | a numpy array | `array` | a lazy array: `a[12]` reads item 12 only |
 | a list of 1-D numpy arrays | `ragged` | lazy: `r[12]` is item 12's array |
+| PNG or SVG bytes | `image` | the bytes |
+| a Vega-Lite spec, with `kind="figure"` | `figure` | the spec |
 
 Tables, arrays and ragged results need numpy and nothing else (they are zarr v3, written without a zarr library). `pd.DataFrame(run.result("units"))` gives a DataFrame back.
 
@@ -79,9 +81,25 @@ run.result("spike_trains")[3]            # unit 3's spikes
 run.results_manifest()["results"]        # what there is
 ```
 
+**Figures.** A figure is a Vega-Lite spec:
+
+```python
+self.save_result("loss", {"step": steps, "loss": losses}, append=True)
+self.save_result("curve", {
+    "data": {"name": "loss"},
+    "mark": "line",
+    "encoding": {"x": {"field": "step"}, "y": {"field": "loss"}},
+}, kind="figure")
+
+# over another run's table (this record uses it)
+self.save_result("compared", spec, kind="figure", data={"base": (baseline, "loss")})
+```
+
+The spec references the table and copies nothing, so a curve over a live table draws what the table holds when it is read. A picture drawn already (a matplotlib PNG, an SVG) is an `image`.
+
 **Live results.** `save_result(name, rows, append=True)` adds rows to a table or items to an array or a ragged result while the run goes. Each save writes the data first and the manifest last, and during a run the manifest reads `complete: false` until the run ends (`results_complete()` marks it by hand outside a run). A run's first save replaces the results of the interface's last run. With a remote home, each save reaches the home as it is made, so a machine following it ([storage](./storage.md)) sees them grow.
 
-**Reading elsewhere.** A record indexed from a remote home brings `results.json` and the small json results with its catalog. A table's or an array's files come when a read needs them, chunk by chunk: `templates[3]` on a laptop downloads one unit's chunk from the bucket. The server serves them the same way, without importing the interface: `GET /v1/executions/{uuid}/results` and `/results/{name}?item=3` (see [the server](./server.md)).
+**Reading elsewhere.** A record indexed from a remote home brings `results.json` and the small json, figure and image results with its catalog. A table's or an array's files come when a read needs them, chunk by chunk: `templates[3]` on a laptop downloads one unit's chunk from the bucket. The server serves them the same way, without importing the interface: `GET /v1/executions/{uuid}/results` and `/results/{name}?item=3` (see [the server](./server.md)).
 
 ## Markers
 
