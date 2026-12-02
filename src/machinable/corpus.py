@@ -33,6 +33,8 @@ Contents:
                             (``complete: false``, an append half-written)
 - ``results_vectors.json``: each result's expected value as JSON, by item and
                             slice, with the files a read of it needs
+- ``notes.json``: ``notes.jsonl`` files → the notes a reader reads (each once,
+                            by time), and pairs of copies → their merge
 
 Regenerate with ``python -m machinable.corpus [directory]``. Python is the
 reference implementation: the expected outputs are what its code produces at
@@ -1458,6 +1460,76 @@ def _behavior_requests() -> list[dict]:
     ]
 
 
+def notes_vectors() -> dict:
+    """``notes.jsonl`` vectors: what a reader reads, and how copies merge."""
+    from machinable.notes import merge, ordered, parse
+
+    def line(**fields) -> str:
+        return json.dumps(fields, ensure_ascii=False, sort_keys=True)
+
+    question = line(
+        at="2026-01-01T12:00:00+00:00",
+        author="ada",
+        kind="direction",
+        text="Try the larger learning rate next.",
+        to="agent:lab",
+    )
+    reply = line(
+        at="2026-01-01T12:05:00+00:00",
+        author="agent:lab",
+        kind="note",
+        text="Launched; the baseline is still running.",
+        to="ada",
+    )
+    decision = line(
+        at="2026-01-01T13:00:00+00:00",
+        author="ada",
+        kind="decision",
+        text="Holds: the larger rate beats the baseline (p = 0.01).",
+    )
+    # written by another implementation: other key order, other spacing
+    foreign = (
+        '{"text":"Seen from the app.","kind":"note","author":"bea",'
+        '"at":"2026-01-01T12:30:00+00:00"}'
+    )
+    files = [
+        {
+            "note": "three notes, one a decision",
+            "file": "\n".join([question, reply, decision]) + "\n",
+        },
+        {
+            "note": "out of order, a duplicate, a foreign line, a torn last line",
+            "file": "\n".join([decision, question, reply, question, foreign])
+            + '\n{"at": "2026-01-01T14',
+        },
+        {
+            "note": "lines that are not notes are skipped",
+            "file": "\n".join(
+                [
+                    "[]",
+                    line(at="2026-01-01T12:00:00+00:00", author="ada", kind="note"),
+                    reply,
+                ]
+            )
+            + "\n",
+        },
+    ]
+    for vector in files:
+        vector["expect"] = ordered(parse(vector["file"]))
+    mine = "\n".join([question, decision]) + "\n"
+    theirs = "\n".join([question, reply, foreign]) + "\n"
+    merges = [
+        {"note": "each has notes the other lacks", "copies": [mine, theirs]},
+        {"note": "nothing new: the first copy stays", "copies": [theirs, question]},
+        {"note": "into an empty copy", "copies": ["", mine]},
+    ]
+    for vector in merges:
+        merged = merge(*[c.encode("utf-8") for c in vector["copies"]]).decode("utf-8")
+        vector["expect_file"] = merged
+        vector["expect"] = ordered(parse(merged))
+    return {"files": files, "merges": merges}
+
+
 def generate(directory: str) -> dict:
     """Generate the corpus into ``directory`` (wiping a prior generation)."""
     from machinable.execution import FAILURE_REASONS
@@ -1506,6 +1578,7 @@ def generate(directory: str) -> dict:
         _write_results(record_dir, live=record["uuid"] == "ResultsLive2")
         bump_updated_at(record_dir, EPOCH_ISO)
     save_file([directory, "results_vectors.json"], results_vectors(results_store))
+    save_file([directory, "notes.json"], notes_vectors())
 
     # expected index rows + behavioral expectations come from running the real
     # implementation at generation time; Python is the reference.

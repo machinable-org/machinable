@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import contextvars
 import copy
+import getpass
 import inspect
 import json
 import os
@@ -2862,14 +2863,51 @@ class Interface(Jsonable):
             message["buffers"] = frames
         self._emit_loop.call_soon_threadsafe(self._emit_queue.put_nowait, message)
 
+    def note(
+        self,
+        text: str,
+        kind: str = "note",
+        *,
+        author: str | None = None,
+        to: str | None = None,
+    ) -> dict:
+        """Append a note to this record's ``notes.jsonl``."""
+        from machinable import notes
+
+        if not self.is_mounted():
+            raise RuntimeError("note needs a materialized interface")
+        if author is None:
+            from machinable.project import Project
+
+            author = (
+                Project.get().username if Project.is_connected() else getpass.getuser()
+            )
+        written = notes.note_line(text, author=author, kind=kind, to=to)
+        self.save_file(notes.NOTES_FILE, written, append=True)
+        return written
+
+    def notes(self, kind: str | None = None) -> list[dict]:
+        """This record's notes by time, each once (of ``kind`` only, if given)."""
+        from machinable import notes
+
+        if not self.is_mounted():
+            return []
+        found = notes.read(self.local_directory())
+        return [n for n in found if kind is None or n["kind"] == kind]
+
     def save_file(
-        self, filepath: str | list[str], data: Any, atomic: bool = False
+        self,
+        filepath: str | list[str],
+        data: Any,
+        atomic: bool = False,
+        append: bool = False,
     ) -> str:
         """Write data to the record directory (format chosen by extension).
 
         ``atomic`` writes a temporary file and moves it into place, so a
         concurrent reader sees the old file or the new one, never a partial
-        write (for a file rewritten while others read it).
+        write (for a file rewritten while others read it). ``append`` adds to
+        the end of the file instead (a ``.jsonl`` line, say).
         """
         filepath = joinpath(filepath)
 
@@ -2877,12 +2915,18 @@ class Interface(Jsonable):
             raise ValueError("Filepath must be relative")
 
         if not self.is_mounted():
+            if append:
+                raise RuntimeError("append needs a materialized interface")
             # defer writes until interface storage is mounted
             self._deferred_data[filepath] = data
             return "$deferred"
 
         file = save_file(
-            self.local_directory(filepath), data, makedirs=True, atomic=atomic
+            self.local_directory(filepath),
+            data,
+            makedirs=True,
+            atomic=atomic,
+            mode="a" if append else "w",
         )
         # official mutating APIs keep updated_at reliable for sync tooling
         self.touch()

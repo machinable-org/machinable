@@ -14,13 +14,14 @@ from typing import IO, TYPE_CHECKING, NamedTuple, Protocol, cast
 
 from pydantic import BaseModel
 
-from machinable import schema
+from machinable import notes, schema
 from machinable.api.models import IndexEntry
 from machinable.claims import RUN_MARKERS
 from machinable.errors import ConfigurationError, IndexCollision, StorageError
 from machinable.format import ID_FILENAME, UPDATED_AT_FILENAME, is_later
 from machinable.index import Index
 from machinable.interface import Interface, get_inherits
+from machinable.notes import NOTES_FILE
 from machinable.results import (
     RESULTS_FILENAME,
     ResultError,
@@ -50,7 +51,7 @@ Listing = list[tuple[str, int, str | None]]
 
 CATALOG_DIRECTORY = ".catalog"
 # a record's catalog files besides those up to ``catalog_max_bytes``
-CATALOG_FILES = ("related/metadata.jsonl", RESULTS_FILENAME)
+CATALOG_FILES = ("related/metadata.jsonl", RESULTS_FILENAME, NOTES_FILE)
 CATALOG_MAX_BYTES = 1024 * 1024
 MODEL_FILENAME = "model.json"
 # what machinable itself writes as a record's own files (besides the json
@@ -65,6 +66,7 @@ RECORD_FILES = (
     *RUN_MARKERS,
     "failure.json",
     "progress.json",
+    NOTES_FILE,
 )
 CATALOG_LOOKBACK_NS = 60 * 10**9
 # pushed last, in this order: a home that has the results' manifest has the
@@ -729,6 +731,16 @@ class Storage(Interface):
         if data is None:
             return False
         target = os.path.join(directory, *name.split("/"))
+        if name == NOTES_FILE:
+            # notes appended here and there: the union, never one copy over
+            # the other (its own notes first, so an unchanged copy stays)
+            arrived = b"".join(
+                bytes(c) for c in ([data] if isinstance(data, bytes) else data)
+            )
+            local = _read_local(target)
+            data = notes.merge(local, arrived) if local is not None else arrived
+            if data == local:
+                return True
         os.makedirs(os.path.dirname(target), exist_ok=True)
         temporary = os.path.join(os.path.dirname(target), f".tmp-{random_str(12)}")
         with open(temporary, "wb") as f:
@@ -739,6 +751,8 @@ class Storage(Interface):
 
     def _upload_file(self, path: str, location: str, name: str) -> bool:
         """Write a working copy's file to ``location`` unless pushed unchanged."""
+        if name == NOTES_FILE:
+            return self._upload_notes(path, location)
         try:
             stat = os.stat(path)
         except OSError:
@@ -750,6 +764,30 @@ class Storage(Interface):
         with open(path, "rb") as f:
             self.write(location, name, f)
         self._pushed[key] = signature
+        return True
+
+    def _upload_notes(self, path: str, location: str) -> bool:
+        """Merge the working copy's notes into the home's; whether the home changed.
+
+        The home's copy may hold notes appended elsewhere: both copies end as
+        the union. Two machines merging at once may each write before seeing
+        the other's note; each keeps its notes in its working copy, so its
+        next push brings them back.
+        """
+        local = _read_local(path)
+        if local is None:
+            return False
+        remote = self.read_bytes(location, NOTES_FILE)
+        merged = notes.merge(remote, local) if remote is not None else local
+        if merged != local:
+            # with any note appended here meanwhile
+            current = _read_local(path)
+            merged = notes.merge(merged, current)
+            if merged != current:
+                _write_local(os.path.dirname(path), NOTES_FILE, merged)
+        if merged == remote:
+            return False
+        self.write(location, NOTES_FILE, merged)
         return True
 
     @staticmethod
@@ -1164,6 +1202,15 @@ def _json_results(manifest: dict | None) -> builtins.list[str]:
         for e in manifest.get("results", {}).values()
         if isinstance(e, dict) and e.get("kind") == "json" and e.get("file")
     ]
+
+
+def _read_local(path: str) -> bytes | None:
+    """A working copy's file, or ``None`` when it is not there."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
 def _write_local(directory: str, name: str, data: bytes) -> None:

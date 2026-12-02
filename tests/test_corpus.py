@@ -33,6 +33,7 @@ GENERATED = (
     "expected_index.json",
     "behavior.json",
     "results_vectors.json",
+    "notes.json",
 )
 
 
@@ -313,3 +314,32 @@ def test_corpus_results_vectors():
     units = results.read_manifest(directory)["results"]["units"]
     meta = load_file([directory, units["file"], "unit_id", "zarr.json"])
     assert meta["shape"] == [units["rows"] + 2]
+
+
+def test_corpus_notes_vectors():
+    """Notes read and merged from files alone, bound to the published corpus."""
+    from machinable.notes import NOTE_KINDS, merge, ordered, parse
+
+    corpus = load_file([CORPUS, "notes.json"])
+    for vector in corpus["files"]:
+        assert ordered(parse(vector["file"])) == vector["expect"], vector["note"]
+        for note in vector["expect"]:
+            assert note["kind"] in NOTE_KINDS
+    assert any(n["kind"] == "decision" for n in corpus["files"][0]["expect"]), (
+        "the first file carries a decision"
+    )
+    for vector in corpus["merges"]:
+        merged = merge(*[c.encode("utf-8") for c in vector["copies"]])
+        assert merged.decode("utf-8") == vector["expect_file"], vector["note"]
+        assert ordered(parse(merged)) == vector["expect"], vector["note"]
+        # the union: every note of every copy, once
+        keys = {
+            (n["at"], n["author"], n["text"])
+            for copy in vector["copies"]
+            for n in parse(copy)
+        }
+        assert {(n["at"], n["author"], n["text"]) for n in vector["expect"]} == keys
+        first = {(n["at"], n["author"], n["text"]) for n in parse(vector["copies"][0])}
+        if first == keys:
+            # nothing new: the first copy stays as it was
+            assert vector["expect_file"] == vector["copies"][0], vector["note"]

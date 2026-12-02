@@ -8,7 +8,10 @@ import subprocess
 import time
 from typing import TYPE_CHECKING, cast
 
+from machinable import notes
 from machinable.interface import Interface
+from machinable.notes import NOTES_FILE
+from machinable.utils import random_str
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,9 +56,17 @@ class Transport(Interface):
         remote = self.path(local)
         if os.path.abspath(remote) == os.path.abspath(local):
             return True
+        # a pull may copy the far side's notes over these: keep the union
+        mine = _read(os.path.join(local, NOTES_FILE))
         arrived = self.pull(
             remote, local, include=STATUS_FILES if status_only else None
         )
+        if mine is not None:
+            path = os.path.join(local, NOTES_FILE)
+            theirs = _read(path)
+            merged = notes.merge(mine, theirs)
+            if merged != theirs:
+                _write(path, merged)
         if arrived:
             _write_through_updated_at(record)
         return arrived
@@ -83,6 +94,22 @@ class Transport(Interface):
             if deadline is not None and time.monotonic() >= deadline:
                 return status
             time.sleep(interval)
+
+
+def _read(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _write(path: str, data: bytes) -> None:
+    """Write ``path`` whole: a reader sees the old file or the new one."""
+    temporary = os.path.join(os.path.dirname(path), f".tmp-{random_str(12)}")
+    with open(temporary, "wb") as f:
+        f.write(data)
+    os.replace(temporary, path)
 
 
 def _write_through_updated_at(record: Interface) -> None:

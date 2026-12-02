@@ -39,6 +39,7 @@ A record directory is self-describing:
 | `failed_at`, `failure.json` | the run's latest attempt failed, and how (executions; see [Failure](#failure)) |
 | `progress.json` | how far the run is (executions; see [Progress](#progress)) |
 | `related/metadata.jsonl` | the edge log |
+| `notes.jsonl` | notes about the record (see [Notes](#notes)) |
 | `results.json`, `results/` | the record's declared results (see [Results](#results)) |
 | everything else | the record's artifact namespace |
 
@@ -93,6 +94,24 @@ duplicated the log and could drift from it (links also did not survive copies an
 archives), so they are no longer written. Stores created by earlier versions may still
 carry them; they are never deleted and never read, so a store reads identically with or
 without them. `related/metadata.jsonl` is the only edge representation.
+
+### Notes
+
+`notes.jsonl` are an append-only JSON-lines log, one note per line.
+
+| Field | Value |
+|---|---|
+| `at` | ISO-8601 time of the note |
+| `author` | who wrote it (opaque text) |
+| `kind` | `note`, `decision` or `direction` |
+| `text` | the note, non-empty |
+| `to` | optional: whom it addresses, in the same id space as `author` |
+
+Anyone may append a note to any record (a finished run, a question) on any machine, in any language, without Python, as claim files are written. A writer appends one whole line in a single write and bumps `updated_at`, so the record reads as changed.
+
+A note is identified by `(at, author, text)`. A reader skips a line that is not a note, counts each note once, and orders them by `at`, ties in file order. Merging two copies is the union of their notes; a merge keeps each note's line as written, and a copy that has nothing new stays as it was. Like the edge log, git's `merge=union` driver is correct for it. machinable's own transfers merge rather than copy: a push merges the working copy's notes into the home's and the union comes back, a pull merges the home's into the working copy, and a transport bringing a record home keeps the notes it had. Two machines merging into one home at once may each write before seeing the other's note; each keeps its notes in its own copy and restores them at its next push.
+
+The corpus (`notes.json`) gives files with their notes as a reader reads them, and copies with their merge.
 
 ### Status markers and the run state machine
 
@@ -523,7 +542,7 @@ union-mergeable log. Finished records therefore cannot conflict, and generic too
 syncthing, rsync, a zip in an email) are the sync layer. The remaining rules are small:
 
 - Same uuid on both sides: merge per-file (immutables identical, markers single-writer,
-  edge log unions, `label` last-writer-wins by `updated_at`).
+  edge log and notes union, `label` last-writer-wins by `updated_at`).
 - Same path, different uuids: two peers independently materialized the same config
   (content-addressed paths collide by construction). Both records are valid; relocate
   one. This is allowed precisely because identity lives in files, never paths.
