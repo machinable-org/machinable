@@ -749,6 +749,14 @@ class HealthResponse(BaseModel):
     project: str | None = Field(
         default=None, description="Default (launch) project directory, if any."
     )
+    project_lock_hash: str | None = Field(
+        default=None,
+        description=(
+            "SHA-256 (lower-case hex) of the default project's uv.lock, so a client "
+            "can tell whether the server runs the environment it expects; None "
+            "without a project or a lock."
+        ),
+    )
     projects: list[str] = Field(
         default_factory=list,
         description="Project directories the server currently holds state for.",

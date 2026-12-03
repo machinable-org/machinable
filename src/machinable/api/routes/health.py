@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 import time
 
 from fastapi import APIRouter, Request
@@ -17,6 +19,17 @@ from machinable.api._helpers import (
 from machinable.api.models import HealthResponse, WorkerHealth
 
 router = APIRouter(prefix="/v1/health", tags=["health"])
+
+
+def _lock_hash(directory: str | None) -> str | None:
+    """The SHA-256 of the project's ``uv.lock``, or None without one."""
+    if not directory:
+        return None
+    try:
+        with open(os.path.join(directory, "uv.lock"), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def _local_active(app, directory: str) -> list[str]:
@@ -36,9 +49,10 @@ async def health(request: Request) -> HealthResponse:
     default = default_project_dir(request)
     registry = getattr(app.state, "workers", None)
     workers = registry.workers() if registry is not None else []
-    local, answers = await asyncio.gather(
+    local, answers, lock_hash = await asyncio.gather(
         asyncio.to_thread(_local_active, app, default),
         asyncio.gather(*(worker.health() for worker in workers)),
+        asyncio.to_thread(_lock_hash, default),
     )
     active = set(local)
     unlisted = 0
@@ -67,6 +81,7 @@ async def health(request: Request) -> HealthResponse:
         status="ok",
         version=machinable.__version__,
         project=default,
+        project_lock_hash=lock_hash,
         projects=open_projects(request),
         executions_active=len(active) + unlisted,
         executions_running=sum(1 for t in list(running) if t.is_alive()),

@@ -27,6 +27,21 @@ def test_health(api_client):
     assert payload["uptime_seconds"] >= 0
 
 
+def test_health_reports_the_project_lock_hash(tmp_storage):
+    import hashlib
+
+    from machinable.project import Project
+
+    directory = Project.get().path()
+    with TestClient(create_app(project_dir=directory)) as client:
+        assert client.get("/v1/health").json()["project_lock_hash"] is None
+        lock = b'version = 1\nrequires-python = ">=3.12"\n'
+        with open(f"{directory}/uv.lock", "wb") as f:
+            f.write(lock)
+        payload = client.get("/v1/health").json()
+        assert payload["project_lock_hash"] == hashlib.sha256(lock).hexdigest()
+
+
 def test_project_discovery(api_client):
     response = api_client.get("/v1/project")
     assert response.status_code == 200
