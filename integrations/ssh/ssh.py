@@ -1,12 +1,17 @@
 """SSH transport: run an execution on another machine."""
 
+import base64
+import io
 import os
 import posixpath
 import shlex
+import tarfile
 
 from pydantic import BaseModel, ConfigDict
 
 from machinable import Project, Storage, Transport
+from machinable.transport import MARKER_FILES
+from machinable.utils import random_str
 
 
 class Ssh(Transport):
@@ -85,6 +90,43 @@ class Ssh(Transport):
         )
         return remote
 
+    def push_many(self, directories, exclude=()) -> list[str]:
+        """Mirror several local directories to the far side, one rsync per root.
+
+        Files named in ``exclude`` stay here (a file only this side writes, which
+        a later pull must not replace with a stale copy).
+        """
+        remotes = [self.path(local) for local in directories]
+        for base, remote in self.roots():
+            under = [
+                os.path.relpath(os.path.abspath(local), base).replace(os.sep, "/")
+                for local in directories
+                if os.path.abspath(local).startswith(base + os.sep)
+            ]
+            directories = [
+                local
+                for local in directories
+                if not os.path.abspath(local).startswith(base + os.sep)
+            ]
+            if not under:
+                continue
+            self._rsync(
+                _as_directory(base),
+                f"{self.config.host}:{_as_directory(remote)}",
+                options=[
+                    "--update",
+                    *(f"--exclude={pattern}" for pattern in exclude),
+                    "-r",
+                    "--files-from=-",
+                    # the destination root, made in the same connection
+                    f"--rsync-path=mkdir -p {shlex.quote(remote)} && rsync",
+                ],
+                input="\n".join(under) + "\n",
+            )
+        for local in directories:  # a root itself, or a path no root covers
+            self.push(local)
+        return remotes
+
     def pull(self, remote: str, local: str, include=None) -> bool:
         """Mirror a directory back from the far side."""
         os.makedirs(local, exist_ok=True)
@@ -96,7 +138,36 @@ class Ssh(Transport):
         )
         return result.returncode == 0
 
-    def _rsync(self, source: str, destination: str, *, options=None, check=True):
+    def status(self, directories, command=None):
+        """The marker files of ``directories`` and ``command``'s output, in one ssh.
+
+        The far side runs ``command``, then packs the run directories' marker
+        files (``*_at``, ``failure.json``, ``progress.json``) with ``tar`` as
+        base64 after a separator line; nothing but a POSIX shell, ``find``,
+        ``tar`` and ``base64`` runs there, and nothing stays running.
+        """
+        locals_by_remote = {self.path(local): local for local in directories}
+        separator = f"@@machinable-markers-{random_str(12)}"
+        names = " -o ".join(f"-name {shlex.quote(pattern)}" for pattern in MARKER_FILES)
+        script = ""
+        if command:
+            script += f"(\n{command}\n)\n"
+        script += f"echo '{separator}'\n"
+        if locals_by_remote:
+            quoted = " ".join(shlex.quote(remote) for remote in locals_by_remote)
+            script += (
+                f"find {quoted} -maxdepth 1 -type f \\( {names} \\) 2>/dev/null"
+                " | tar -cf - -T - 2>/dev/null | base64\n"
+            )
+        result = self.run(["sh", "-c", script], check=False)
+        output, _, packed = (result.stdout or "").partition(separator + "\n")
+        if packed.strip():
+            _unpack(packed, locals_by_remote)
+        return output if command else None
+
+    def _rsync(
+        self, source: str, destination: str, *, options=None, check=True, **kwargs
+    ):
         transport = " ".join(shlex.quote(part) for part in self.ssh_command()[:-1])
         return super().run(
             [
@@ -109,7 +180,38 @@ class Ssh(Transport):
                 destination,
             ],
             check=check,
+            **kwargs,
         )
+
+
+def _unpack(packed: str, locals_by_remote: dict[str, str]) -> None:
+    """Write the far side's marker files into their working copies.
+
+    A file is written whole (a reader sees the old or the new one) and keeps
+    the far side's time, as a pull would; ``failure.json`` lands before
+    ``failed_at``, as the payload writes them.
+    """
+    try:
+        archive = tarfile.open(fileobj=io.BytesIO(base64.b64decode(packed)))
+    except (tarfile.TarError, ValueError):
+        return
+    with archive:
+        members = [member for member in archive.getmembers() if member.isfile()]
+        members.sort(key=lambda member: member.name.endswith("_at"))
+        for member in members:
+            remote = "/" + member.name.lstrip("/")
+            local = locals_by_remote.get(posixpath.dirname(remote))
+            if local is None:
+                continue
+            path = os.path.join(local, posixpath.basename(remote))
+            data = archive.extractfile(member)
+            if data is None:
+                continue
+            temporary = os.path.join(local, f".tmp-{random_str(12)}")
+            with open(temporary, "wb") as f:
+                f.write(data.read())
+            os.utime(temporary, (member.mtime, member.mtime))
+            os.replace(temporary, path)
 
 
 def _filter(include) -> list[str]:

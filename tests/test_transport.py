@@ -93,3 +93,41 @@ def test_wait_returns_on_a_run_that_died(tmp_storage):
 
     status = Transport().wait(interface, interval=10, timeout=None)
     assert status.is_incomplete and not status.is_finished
+
+
+def test_the_executions_route_dispatches_through_the_transport(
+    tmp_storage, monkeypatch
+):
+    """A transport in a dispatch's context is where the dispatch happens."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from machinable.api.app import create_app
+    from machinable.project import Project
+
+    seen = []
+    dispatch = Execution.dispatch
+
+    def recording(self):
+        seen.append((Transport.is_connected(), type(Transport.get()).__name__))
+        return dispatch(self)
+
+    monkeypatch.setattr(Execution, "dispatch", recording)
+    app = create_app(project_dir=Project.get().path())
+    transport = {"target": "machinable.transport", "version": []}
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/executions",
+            json={
+                "interfaces": [
+                    {"target": "basic", "version": [], "context": [transport]},
+                    {"target": "basic", "version": [{"a": 2}], "context": [transport]},
+                ]
+            },
+        )
+        assert response.status_code == 200, response.text
+        deadline = time.monotonic() + 10
+        while not seen and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert seen and seen[0] == (True, "Transport")

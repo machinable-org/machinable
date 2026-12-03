@@ -958,6 +958,7 @@ class Interface(Jsonable):
         # the run-record a run of this interface saves results for
         self._results_run: str | None = None
         self._progress_run: Execution | None = None
+        self._running_execution: Execution | None = None
 
         # server-push support: injected by the API server before dispatch
         self._emit_queue: Any = None  # asyncio.Queue | None
@@ -3241,6 +3242,8 @@ class Interface(Jsonable):
         from machinable.execution import Execution
         from machinable.index import Index
 
+        if self._running_execution is not None:
+            return self._running_execution
         related = None
         if self.is_mounted():
             children = (

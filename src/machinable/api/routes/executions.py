@@ -153,27 +153,45 @@ def dispatch_execution(
                 execution.wait_elsewhere(False)
                 holder["execution"] = execution
 
-                for entry in entries:
-                    # Enter the interface's context interfaces in order
-                    # (Scope or any interface); materialize WITHIN the stack
-                    # so the context predicate is captured into the
-                    # interface's identity; then add to the Execution.
-                    with contextlib.ExitStack() as stack:
-                        for ctx in entry.context:
-                            stack.enter_context(
-                                Interface.make(ctx.target, version=ctx.version)
+                # a transport is where the dispatch's work happens: it stays
+                # entered through dispatch (a Slurm execution submits through
+                # it), where the other contexts close with their interface
+                held = contextlib.ExitStack()
+                transport: tuple | None = None
+                with held:
+                    for entry in entries:
+                        # Enter the interface's context interfaces in order
+                        # (Scope or any interface); materialize WITHIN the stack
+                        # so the context predicate is captured into the
+                        # interface's identity; then add to the Execution.
+                        with contextlib.ExitStack() as stack:
+                            for ctx in entry.context:
+                                context = Interface.make(
+                                    ctx.target, version=ctx.version
+                                )
+                                if context.kind != "Transport":
+                                    stack.enter_context(context)
+                                    continue
+                                key = (ctx.target, repr(ctx.version))
+                                if transport is None:
+                                    transport = key
+                                    held.enter_context(context)
+                                elif transport != key:
+                                    raise ValueError(
+                                        "One dispatch goes through one transport; "
+                                        f"{ctx.target} differs from the first"
+                                    )
+                            uses = with_working_copies(
+                                resolve_uses(entry.uses), entry.working_copy
                             )
-                        uses = with_working_copies(
-                            resolve_uses(entry.uses), entry.working_copy
-                        )
-                        interface = Interface.make(
-                            entry.target, version=entry.version, uses=uses
-                        )
-                        for member in _members(interface, entry.target, uses):
-                            if member.uuid not in added:
-                                added.append(cast(str, member.uuid))
-                                execution.add(member)
-                execution.dispatch()
+                            interface = Interface.make(
+                                entry.target, version=entry.version, uses=uses
+                            )
+                            for member in _members(interface, entry.target, uses):
+                                if member.uuid not in added:
+                                    added.append(cast(str, member.uuid))
+                                    execution.add(member)
+                    execution.dispatch()
                 if execution.uuid is None:
                     answers.extend(_answers(execution))
         except Exception as ex:

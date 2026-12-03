@@ -604,3 +604,34 @@ def test_a_held_back_report_is_written_at_the_end(tmp_storage, monkeypatch):
         broken.launch()
     assert broken.execution.load_progress()["fraction"] == 0.6
     assert broken.execution.is_failed()
+
+
+def test_a_payload_continued_index_free_sees_its_own_run(tmp_storage, tmp_path):
+    from machinable import Index
+
+    class Resumable(Interface):
+        def __call__(self):
+            seen = {
+                "uuid": self.execution.uuid,
+                "resumed": self.execution.is_resumed(),
+            }
+            self.save_file("seen.json", seen)
+            if not seen["resumed"] and not os.environ.get("RESUMABLE_PASS"):
+                raise RuntimeError("cut off")
+
+    interface = get(Resumable)
+    with pytest.raises(errors.ExecutionFailed):
+        interface.launch()
+    run = interface.executions[0]
+    assert interface.load_file("seen.json") == {"uuid": run.uuid, "resumed": False}
+
+    # as a job on a cluster continues it: from the directories, with an index
+    # that knows neither record
+    interface_dir, run_dir = interface.local_directory(), run.local_directory()
+    with Index({"database": str(tmp_path / "empty.sqlite")}):
+        far = Interface.from_directory(interface_dir)
+        Execution.from_directory(run_dir).continue_run(far)
+    assert interface.load_file("seen.json") == {
+        "uuid": run.uuid,
+        "resumed": True,
+    }

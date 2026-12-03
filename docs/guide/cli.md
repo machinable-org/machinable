@@ -63,10 +63,13 @@ machinable completion bash  # print a Tab-completion script (also: zsh)
 machinable version          # print the installed version
 machinable fetch            # download declared remotes without importing them
 machinable console URL      # attach the terminal console to a running API server
+machinable sync --status ID # bring home how runs elsewhere are doing (one JSON line each)
 machinable mcp --project .  # launch the research MCP server (see Agents & MCP)
 machinable help get         # usage
 ```
 
 `machinable modules` lists the interfaces `machinable get` can resolve, and `machinable completion` wires Tab completion for module names, `~versions` and `~~axes` ([Discovering modules](./discovery.md)). `machinable fetch` supports [inspecting remote code](./storage.md#remotes-shareable-interfaces) before it ever executes. `machinable console` is documented with the [API server](./server.md#the-console).
+
+`machinable sync --status <id> [<id> ...]` follows runs dispatched to another machine through the transport they were dispatched with so their status markers, and a scheduler's answer about their jobs, arrive in one connection per machine, printing one JSON line (`id`, `record`, `state`) per run and ends. Without `--status` it brings each record home whole.
 
 The `machinable mcp` server is documented in [Agents & MCP → Setup](/mcp/setup).

@@ -117,6 +117,87 @@ def _run_mcp(args: list) -> int:
     return 0
 
 
+def _sync(args: list) -> int:
+    """``machinable sync [--status] <id ...> [--project DIR]``.
+
+    Each id is a record (its latest run) or a run-record. The runs are grouped
+    by the transport they were dispatched through; with ``--status`` each
+    group's markers and its scheduler's queue arrive in one round trip
+    (:meth:`Transport.sync_status`), else each record is synced whole. Prints
+    one JSON line per run: ``id``, ``record``, ``state``.
+    """
+    import json
+
+    project_dir = os.getcwd()
+    status_only = False
+    ids = []
+    it = iter(args)
+    for arg in it:
+        if arg == "--status":
+            status_only = True
+        elif arg == "--project":
+            project_dir = next(it)
+        elif arg.startswith("-"):
+            print(f"Unrecognized option '{arg}'", file=sys.stderr)
+            return 128
+        else:
+            ids.append(arg)
+    if not ids:
+        print("Usage: machinable sync [--status] <id ...> [--project DIR]")
+        return 128
+    sys.path.append(project_dir)
+    from machinable.execution import Execution
+    from machinable.interface import Interface
+    from machinable.project import Project
+    from machinable.transport import Transport
+
+    code = 0
+    with Project(project_dir):
+        groups: dict[str, tuple[Transport, list]] = {}
+        for record_id in ids:
+            record = Interface.find_by_id(record_id, fetch=False)
+            if record is None:
+                print(f"No record '{record_id}' in the index", file=sys.stderr)
+                code = 1
+                continue
+            if isinstance(record, Execution):
+                run = record
+            else:
+                run = record.execution if record.executions else None
+                if run is None or not run.is_mounted():
+                    print(
+                        json.dumps(
+                            {"id": None, "record": record.uuid, "state": "not_started"}
+                        )
+                    )
+                    continue
+            transport = run.transport() or Transport()
+            key = json.dumps([transport.module, transport.version()], default=str)
+            groups.setdefault(key, (transport, []))[1].append(run)
+
+        for transport, runs in groups.values():
+            with transport:
+                if status_only:
+                    statuses = transport.sync_status(runs)
+                else:
+                    for run in runs:
+                        interface = run.interface
+                        transport.sync(interface if interface is not None else run)
+                    statuses = [run.status_snapshot() for run in runs]
+            for run, status in zip(runs, statuses, strict=True):
+                interface = run.interface
+                print(
+                    json.dumps(
+                        {
+                            "id": run.uuid,
+                            "record": interface.uuid if interface else None,
+                            "state": status.state,
+                        }
+                    )
+                )
+    return code
+
+
 def _last_module(words: list[str]) -> str | None:
     """The last bare module token in a partial ``get`` invocation."""
     for word in reversed(words):
@@ -332,6 +413,16 @@ def main(args: list | None = None):
                 "(import-free).\nModule, kind, and flags for [widget]/(partial)."
             )
             return 0
+        elif h == "sync":
+            print("\nmachinable sync [--status] <id ...> [--project DIR]")
+            print(
+                "\nBring records home from where they ran, through the transport "
+                "they were\ndispatched with. --status brings only the runs' status "
+                "(markers, failure,\nprogress) of many runs, one connection per "
+                "machine, and asks a scheduler\nhow its jobs are doing; prints "
+                "one JSON line per run. Ends by itself."
+            )
+            return 0
         elif h == "completion":
             print("\nmachinable completion [bash|zsh]")
             print(
@@ -435,6 +526,9 @@ def main(args: list | None = None):
                 else:
                     print(f"{module} -> {filename}")
             return status
+
+    if action == "sync":
+        return _sync(args)
 
     if action == "touch":
         # `machinable touch <record_id>`: declare an out-of-band change so

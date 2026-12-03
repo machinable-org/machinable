@@ -38,6 +38,7 @@ A record directory is self-describing:
 | `abandoned_at` | the run's claim was taken over (executions; see [Claims](#claims)) |
 | `failed_at`, `failure.json` | the run's latest attempt failed, and how (executions; see [Failure](#failure)) |
 | `progress.json` | how far the run is (executions; see [Progress](#progress)) |
+| `dispatcher.json` | the execution (and transport) a run that runs elsewhere left by, so another process can follow or stop it (executions; see [A scheduler's queue](#a-schedulers-queue)) |
 | `related/metadata.jsonl` | the edge log |
 | `notes.jsonl` | notes about the record (see [Notes](#notes)) |
 | `results.json`, `results/` | the record's declared results (see [Results](#results)) |
@@ -130,6 +131,7 @@ the payload runs. These markers give a complete, server-free state machine:
 | + `started_at`, stale heartbeat, no `finished_at` | **died mid-run** |
 | + a current `failed_at` (see [Failure](#failure)) | **failed** |
 | `finished_at` | **finished** (terminal; written on success only) |
+| `dispatched_at` later than the latest of `started_at` and `resumed_at` | **pending** again (dispatched again; waits to resume) |
 
 `dispatched_at` exists because scheduler handoff (Slurm, queues) has a genuine
 "submitted but not started" window; without it a queued job is indistinguishable from an
@@ -150,10 +152,24 @@ and the reader are frequently different machines, their clocks disagree; a heart
 dated in the reader's future is treated as fresh, in keeping with preferring a false
 "live" over a false "died".
 
-The pending window is ambiguous by nature, since a job that dies in the queue stays "pending",
-since no heartbeat ever existed to go stale. This is accepted. The scheduler eventually
-starts the job or the user cancels; queue-accurate status is optional enrichment, not
-required for correctness.
+The pending window is ambiguous from the markers alone, since a job that dies in the queue
+stays "pending": no heartbeat ever existed to go stale. An execution that follows its jobs
+closes it: once a job has left the queue it writes how the job ended (a `failed_at` of a run
+that never started reads as failed, see [Failure](#failure)), and a cancel stops a waiting
+job at the scheduler and writes the failure at once (see [A scheduler's
+queue](#a-schedulers-queue)). Without such an execution, or until it is asked, the
+ambiguity stays and is accepted: queue-accurate status is enrichment, not required for
+correctness.
+
+A run dispatched again after it started (a job its scheduler requeued, a relaunch through a
+scheduler) rewrites `dispatched_at`. While `dispatched_at` is later than the latest of
+`started_at` and `resumed_at` (the last line of `resumed_at`), the run reads as **pending**
+whatever its heartbeat says, until its payload writes `resumed_at` and the heartbeat decides
+again. A failure older than that dispatch is not current (see [Failure](#failure)), so a run
+that failed, or died, and was dispatched again reads as pending, not failed or died. A
+`finished_at` and an `abandoned_at` win over it as over a first dispatch. The comparison is
+across machines (the dispatcher writes `dispatched_at`, the payload `started_at`), so it
+assumes clocks that agree to better than the time between the two writes.
 
 A fifth marker, `abandoned_at`, is written by *another* dispatcher: the one that took over
 the run's [claim](#claims) after its heartbeat went stale. An abandoned run reads as
@@ -184,10 +200,16 @@ The last three, and `cancelled` of a run that never started, come from an execut
 learns how a run it cannot reach ended (from its scheduler, after the job left the
 queue), not from the payload. A reader shows an unknown reason as it is.
 
+A run whose job the scheduler requeues (at its time limit, or preempted) writes the
+attempt's end as a failure (`timeout`, `preempted`), then `dispatched_at` again: it reads as
+pending while the job waits, and continues with `resumed_at` into the same run-record when
+the job starts again. `failure.json` keeps the attempt's reason.
+
 A failed run stays resumable: a dispatch after a failure continues the same run-record,
 as before this marker existed, and writes `resumed_at`. So a failure is **current** when
 `failed_at` is at or after the latest of `started_at` and `resumed_at` (the last line of
-`resumed_at`, which holds one line per resume). A current failure reads as **failed**
+`resumed_at`, which holds one line per resume), and at or after `dispatched_at` (a run
+dispatched again since its failure is pending, above). A current failure reads as **failed**
 whatever the heartbeat says (the payload's last beat may still be fresh), and a failed run
 never reads as died. A resumed run's state is its heartbeat's again until it finishes or
 fails anew, which rewrites both files; `failure.json` of a superseded failure stays as a
@@ -196,6 +218,21 @@ above.
 
 Before this marker a failed run read as live until its heartbeat went stale and as died
 after; stores written then carry no `failed_at`, and their failed runs still read so.
+
+### A scheduler's queue
+
+A run handed to a scheduler names its execution and transport in `dispatcher.json`
+(`{"execution": [module, version], "transport": [module, version] | null}`), which a Python
+process uses to make them again: to ask the queue about the run (`machinable sync
+--status`) or to stop its job (`cancel`). A non-Python reader has no use for it.
+
+What the scheduler says about a job that waits is in the execution's own file, `slurm.json`
+for Slurm, written by the side that follows the job (it never reaches the far side):
+`state` (the scheduler's, e.g. `PENDING`, `RUNNING`), `reason` (why it waits, or `null` when
+it only waits its turn), `expected_start` (ISO 8601, or `null`), `checked_at`, and once
+the job left the queue `ended` (`state`, `exit_code`, `at`). These are advisory, like
+progress; the run's state is the markers'. The Slurm integration's README lists the
+rest of the file.
 
 ### Progress
 
@@ -682,7 +719,9 @@ The artifacts first, then `model.json` and `id.json`, then `.machinable`, then
 header, and `sync` copies the record once its catalog entry appears. When the artifacts
 are complete is the module's business: a data module's own index of its files (say a
 `files.json` of paths, sizes and hashes) is its last artifact, written after the data
-and before the header.
+and before the header. The order is what marks a record complete; there is no separate
+completion marker. A record whose header a reader finds has all its artifacts, and one
+cut off while uploading has no `.machinable`, so no reader takes it for a record.
 
 ### Data records
 
@@ -693,6 +732,11 @@ ordinary `Interface` record (no new `kind`, no status markers); a Reader tells a
 from a run by `"machinable.data"` in `inherits`. Data records live under a fixed project
 named `data`, so the records several projects use have one parent, the same for every
 writer (`Project("data")` and a plain writer derive one root).
+
+A config is identity, so it stays small: a data record that holds many files keeps their
+listing out of its config. The listing is an artifact (`files.json`) and the config holds
+its hash, which pins the contents. Identity then hashes a few fields, not one entry per
+file, and two uploads of the same files are one record.
 
 A data record ingested catalog-first brings only its own files: `.machinable`, `id.json`,
 `model.json`, `updated_at`, the edge log, `results.json` and the json results it declares.

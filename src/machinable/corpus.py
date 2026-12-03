@@ -351,7 +351,57 @@ def tracker_vectors() -> list[dict]:
             "expect": "finished",
         },
         *_failure_vectors(t),
+        *_redispatch_vectors(t),
         *_progress_vectors(t),
+    ]
+
+
+def _redispatch_vectors(t: str) -> list[dict]:
+    """A run dispatched again after its latest start reads pending until it resumes."""
+    base = {
+        "started_at": t.format(s=1),
+        "heartbeat_at": t.format(s=16),
+    }
+    return [
+        {
+            # failed (requeued at its time limit, say), then dispatched again:
+            # the failure is past and the run waits to resume
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "dispatched_at": t.format(s=21),
+            },
+            "failure": {
+                "reason": "timeout",
+                "message": "Slurm job reached its time limit and was requeued",
+                "at": t.format(s=20),
+            },
+            "now": "2026-01-01T12:10:00+00:00",
+            "expect": "pending",
+        },
+        {
+            # died (its heartbeat long stale), then dispatched again: pending
+            "markers": {**base, "dispatched_at": "2026-01-01T12:05:00+00:00"},
+            "now": "2026-01-01T12:10:00+00:00",
+            "expect": "pending",
+        },
+        {
+            # dispatched again, then resumed and beating: live
+            "markers": {
+                **base,
+                "failed_at": t.format(s=20),
+                "dispatched_at": t.format(s=21),
+                "resumed_at": t.format(s=40),
+                "heartbeat_at": t.format(s=45),
+            },
+            "failure": {
+                "reason": "timeout",
+                "message": "Slurm job reached its time limit and was requeued",
+                "at": t.format(s=20),
+            },
+            "now": t.format(s=50),
+            "expect": "live",
+        },
     ]
 
 
@@ -482,6 +532,21 @@ def _failure_vectors(t: str) -> list[dict]:
             "failure": {**failure, "at": t.format(s=20)},
             "now": t.format(s=55),
             "expect": "finished",
+        },
+        {
+            # a job its scheduler ended while it waited (here a cancel): it
+            # never started, and reads as failed rather than pending for good
+            "markers": {
+                "dispatched_at": t.format(s=0),
+                "failed_at": t.format(s=20),
+            },
+            "failure": {
+                "reason": "cancelled",
+                "message": "Slurm job 7 was cancelled (scancel)",
+                "at": t.format(s=20),
+            },
+            "now": t.format(s=30),
+            "expect": "failed",
         },
         {
             # an abandoned run reads as died, failed or not

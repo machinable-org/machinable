@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from machinable.api.models import IndexEntry
     from machinable.claims import Claim, Look, RunRecord
     from machinable.manifest import Manifest
+    from machinable.transport import Transport
 
 _allowed_status = [
     "dispatched",
@@ -76,6 +77,9 @@ StatusType = Literal[
 # ``{reason, message, at}``
 FAILURE_FILE = "failure.json"
 FAILURE_REASONS = ("error", "cancelled", "timeout", "out_of_memory", "preempted")
+# ``{execution: [module, version], transport: [module, version] | null}``: who
+# dispatched a run that runs elsewhere, so a later process can follow or stop it
+DISPATCHER_FILE = "dispatcher.json"
 # ``{fraction, stage, at}``
 PROGRESS_FILE = "progress.json"
 PROGRESS_INTERVAL = 1.0
@@ -116,12 +120,36 @@ def failure_is_current(
     failed_at: DatetimeType | None,
     started_at: DatetimeType | None,
     resumed_at: DatetimeType | None,
+    dispatched_at: DatetimeType | None = None,
 ) -> bool:
-    """Whether ``failed_at`` is how the run's latest attempt ended."""
+    """Whether ``failed_at`` is how the run's latest attempt ended.
+
+    A failure older than the latest start, resume or dispatch is past: the run
+    was started, resumed or dispatched again since.
+    """
     if failed_at is None:
         return False
-    latest = max((t for t in (started_at, resumed_at) if t is not None), default=None)
+    latest = max(
+        (t for t in (started_at, resumed_at, dispatched_at) if t is not None),
+        default=None,
+    )
     return latest is None or failed_at >= latest
+
+
+def dispatched_again(
+    dispatched_at: DatetimeType | None,
+    started_at: DatetimeType | None,
+    resumed_at: DatetimeType | None,
+) -> bool:
+    """Whether the run was dispatched again after its latest start or resume.
+
+    Such a run waits to resume (a requeued job, a relaunch through a scheduler)
+    and reads as pending until its payload writes ``resumed_at``.
+    """
+    if dispatched_at is None or started_at is None:
+        return False
+    latest = max(t for t in (started_at, resumed_at) if t is not None)
+    return dispatched_at > latest
 
 
 def failure_reason(exception: BaseException) -> str:
@@ -211,12 +239,14 @@ class ExecutionStatus:
         """True when the run's latest attempt ended in a failure."""
         if self.is_finished or self.is_abandoned:
             return False
-        return failure_is_current(self.failed_at, self.started_at, self.resumed_at)
+        return failure_is_current(
+            self.failed_at, self.started_at, self.resumed_at, self.dispatched_at
+        )
 
     @property
     def is_active(self) -> bool:
         """True while the heartbeat is recent and the run neither ended nor failed."""
-        if self.is_finished or self.is_abandoned or self.is_failed:
+        if self.is_finished or self.is_abandoned or self.is_failed or self.is_pending:
             return False
         return heartbeat_is_fresh(self.heartbeat_at, self.window, self.now)
 
@@ -229,11 +259,17 @@ class ExecutionStatus:
         only once it actually runs, so a queued job (Slurm, and any other
         submit-style backend) is pending for as long as it sits in the queue.
         Without this the state is indistinguishable from a never-dispatched
-        record (see docs/design/format.md).
+        record (see docs/design/format.md). A run dispatched again after its
+        latest start or resume (a requeued job) is pending until it resumes.
         """
         return (
             self.is_dispatched
-            and not self.is_started
+            and (
+                not self.is_started
+                or dispatched_again(
+                    self.dispatched_at, self.started_at, self.resumed_at
+                )
+            )
             and not self.is_finished
             and not self.is_abandoned
             and not self.is_failed
@@ -246,8 +282,12 @@ class ExecutionStatus:
 
     @property
     def is_incomplete(self) -> bool:
-        """True when started (or abandoned) but no longer live."""
-        return (self.is_started or self.is_abandoned) and not self.is_live
+        """True when started (or abandoned) but no longer live nor pending again."""
+        return (
+            (self.is_started or self.is_abandoned)
+            and not self.is_live
+            and not self.is_pending
+        )
 
     @property
     def state(self) -> str:
@@ -1090,6 +1130,9 @@ class Execution(Interface):
         )
         progress_run = getattr(interface, "_progress_run", None)
         interface._progress_run = self if writes_meta_data else None
+        # the run-record running it is its ``execution``, with or without an index
+        running = getattr(interface, "_running_execution", None)
+        interface._running_execution = self
         _watch_stop = (
             threading.Event()
         )  # stops the best-effort cancel watcher (see below)
@@ -1233,6 +1276,7 @@ class Execution(Interface):
             _IN_RUN.reset(in_run)
             interface._results_run = results_run
             interface._progress_run = progress_run
+            interface._running_execution = running
             _RUNNING_HERE.discard(running_here)
             if writes_meta_data:
                 interface._write_through()
@@ -1331,7 +1375,9 @@ class Execution(Interface):
             return None
         return entry
 
-    def prepare_dispatch(self, interface: Interface):
+    def prepare_dispatch(
+        self, interface: Interface, dispatcher: "Execution | None" = None
+    ):
         """Phase 1 of serverless dispatch.
 
         Materialize (or find continuable) the run-record for ``interface``,
@@ -1355,9 +1401,65 @@ class Execution(Interface):
         self.to_directory(self.local_directory(create=True), relations=False)
         if minted:
             self._capture_manifest()
+        if dispatcher is not None:
+            self._record_dispatcher(dispatcher)
         self.bind_interface(interface)
         self.update_status(status="dispatched")
         return entry
+
+    def _record_dispatcher(self, dispatcher: "Execution") -> None:
+        """Write ``dispatcher.json``: the execution (and transport) a run left by."""
+        from machinable.transport import Transport
+
+        transport = Transport.get() if Transport.is_connected() else None
+        self.save_file(
+            DISPATCHER_FILE,
+            {
+                "execution": [dispatcher.module, dispatcher.version()],
+                "transport": (
+                    [transport.module, transport.version()]
+                    if transport is not None
+                    else None
+                ),
+            },
+        )
+
+    def _made(self, name: str, kind: str) -> Interface | None:
+        record = self.load_file(DISPATCHER_FILE, None)
+        if not isinstance(record, dict) or not record.get(name):
+            return None
+        module, version = record[name]
+        try:
+            made = Interface.make(module, version=version)
+        except Exception as ex:  # noqa: BLE001 - nothing follows the run then
+            warnings.warn(
+                f"Cannot make {module}, the {name} {self.uuid} was dispatched "
+                f"with: {type(ex).__name__}: {ex}",
+                stacklevel=3,
+            )
+            return None
+        return made if made.kind == kind else None
+
+    def dispatcher(self) -> "Execution | None":
+        """The execution that dispatched this run elsewhere, made again.
+
+        ``None`` for a run that ran where it was dispatched, or whose
+        ``dispatcher.json`` names an execution this process cannot make.
+        """
+        return cast("Execution | None", self._made("execution", "Execution"))
+
+    def transport(self) -> "Transport | None":
+        """The transport this run was dispatched through, made again, or ``None``."""
+        made = self._made("transport", "Transport")
+        if made is not None:
+            return cast("Transport", made)
+        interface = self.interface
+        for module, version in (interface.context if interface else None) or []:
+            with contextlib.suppress(Exception):
+                context = Interface.make(module, version=version)
+                if context.kind == "Transport":
+                    return cast("Transport", context)
+        return None
 
     def _invoke_seeding(self, interface: Interface) -> None:
         # duck-typed: plain interfaces carry neither hook nor seed
@@ -1448,11 +1550,25 @@ class Execution(Interface):
         return self.load_file("host.json", None)
 
     def cancel(self) -> None:
-        """Ask the run to stop, best-effort."""
+        """Ask the run to stop, best-effort.
+
+        A run that left through a scheduler is stopped there first (its
+        dispatcher's :meth:`on_cancel_run`, Slurm's ``scancel``), since a job
+        that waits in the queue reads no marker; then the ``cancelled`` marker
+        is written where the payload reads it.
+        """
         from machinable.transport import Transport
 
-        self.save_file("cancelled", data="cancelled")
-        Transport.get().push(self.local_directory(), include=["cancelled"])
+        with contextlib.ExitStack() as stack:
+            if not Transport.is_connected():
+                transport = self.transport()
+                if transport is not None:
+                    stack.enter_context(transport)
+            dispatcher = self.dispatcher()
+            if dispatcher is not None:
+                dispatcher.on_cancel_run(self)
+            self.save_file("cancelled", data="cancelled")
+            Transport.get().push(self.local_directory(), include=["cancelled"])
 
     def output_filepath(self) -> str:
         """Path of the run's ``output.log``."""
@@ -1852,7 +1968,7 @@ class Execution(Interface):
         if self.is_finished() or self.is_abandoned():
             return False
         return failure_is_current(
-            self.failed_at(), self.started_at(), self.resumed_at()
+            self.failed_at(), self.started_at(), self.resumed_at(), self.dispatched_at()
         )
 
     def is_finished(self):
@@ -1868,10 +1984,15 @@ class Execution(Interface):
         return bool(self.started_at())
 
     def is_pending(self):
-        """True if submitted to a scheduler but not yet running."""
+        """True if submitted to a scheduler but not yet running (or resumed again)."""
         return (
             self.is_dispatched()
-            and not self.is_started()
+            and (
+                not self.is_started()
+                or dispatched_again(
+                    self.dispatched_at(), self.started_at(), self.resumed_at()
+                )
+            )
             and not self.is_finished()
             and not self.is_abandoned()
             and not self.is_failed()
@@ -1882,8 +2003,13 @@ class Execution(Interface):
         return bool(self.resumed_at())
 
     def is_active(self):
-        """True if not ended or failed and the heartbeat is fresh."""
-        if self.is_finished() or self.is_abandoned() or self.is_failed():
+        """True if not ended, failed or pending again, and the heartbeat is fresh."""
+        if (
+            self.is_finished()
+            or self.is_abandoned()
+            or self.is_failed()
+            or self.is_pending()
+        ):
             return False
 
         return heartbeat_is_fresh(self.heartbeat_at(), heartbeat_window())
@@ -1893,8 +2019,12 @@ class Execution(Interface):
         return self.is_finished() or self.is_active()
 
     def is_incomplete(self):
-        """Started (or abandoned) and no longer live."""
-        return (self.is_started() or self.is_abandoned()) and not self.is_live()
+        """Started (or abandoned), no longer live, and not pending again."""
+        return (
+            (self.is_started() or self.is_abandoned())
+            and not self.is_live()
+            and not self.is_pending()
+        )
 
     def on_before_dispatch(self) -> bool | None:
         """Hook: return False to abort dispatch of this execution."""
@@ -1914,6 +2044,24 @@ class Execution(Interface):
 
     def on_compute_default_resources(self, interface: Interface | None) -> dict | None:
         """Event triggered to compute default resources."""
+
+    def on_cancel_run(self, run: "Execution") -> None:
+        """Stop ``run``, which this execution dispatched, where it runs.
+
+        Called by :meth:`cancel` before it writes the ``cancelled`` marker, with
+        the run's transport entered.
+        """
+
+    def on_status_query(self, runs: list["Execution"]) -> str | None:
+        """A POSIX shell script asking where ``runs`` run how they are doing.
+
+        Run on the far side in the same round trip as a status sync
+        (:meth:`Transport.sync_status`); its standard output is handed to
+        :meth:`on_status`. ``None`` asks nothing.
+        """
+
+    def on_status(self, runs: list["Execution"], output: str) -> None:
+        """Write what :meth:`on_status_query` answered into ``runs``' working copies."""
 
     def __iter__(self):
         yield from self._interfaces

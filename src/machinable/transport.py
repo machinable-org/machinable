@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import time
@@ -16,7 +17,11 @@ from machinable.utils import random_str
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from machinable.execution import Execution, ExecutionStatus
+
 STATUS_FILES = ("*_at", "failure.json", "progress.json", "output.log", "job.out")
+# what a status sync of many runs brings home: no logs
+MARKER_FILES = ("*_at", "failure.json", "progress.json")
 
 
 class Transport(Interface):
@@ -49,6 +54,80 @@ class Transport(Interface):
     ) -> bool:
         """Copy a directory back from the far side; ``True`` when it arrived."""
         return os.path.abspath(remote) == os.path.abspath(local)
+
+    def push_many(
+        self, directories: Sequence[str], exclude: Sequence[str] = ()
+    ) -> list[str]:
+        """Copy several local directories to the far side, at once if it can.
+
+        Files named in ``exclude`` stay on this side.
+        """
+        return [self.push(local) for local in directories]
+
+    def status(
+        self, directories: Sequence[str], command: str | None = None
+    ) -> str | None:
+        """Bring home the marker files of ``directories`` and run ``command``.
+
+        ``command`` is a POSIX shell script run on the far side; its standard
+        output is returned (``None`` without one). A transport that reaches
+        another machine does both in one connection.
+        """
+        output = None
+        if command:
+            output = self.run(["sh", "-c", command], check=False).stdout
+        for local in directories:
+            remote = self.path(local)
+            if os.path.abspath(remote) != os.path.abspath(local):
+                self.pull(remote, local, include=MARKER_FILES)
+        return output
+
+    def sync_status(self, runs: Sequence[Execution]) -> list[ExecutionStatus]:
+        """Bring home the status of many runs on the far side in one go.
+
+        The marker files of every run (``*_at``, ``failure.json``,
+        ``progress.json``) arrive together, and each run's dispatching
+        execution (``dispatcher.json``, a scheduler that follows its jobs) asks
+        its queue in the same round trip: its
+        :meth:`~machinable.Execution.on_status_query` runs there and
+        :meth:`~machinable.Execution.on_status` reads the answer here, to write
+        what the queue says into the working copies. Returns the runs'
+        statuses, in order.
+        """
+        runs = list(runs)
+        followers: dict[str, tuple[Execution, list[Execution]]] = {}
+        for run in runs:
+            dispatcher = run.dispatcher()
+            if dispatcher is None:
+                continue
+            key = json.dumps([dispatcher.module, dispatcher.version()], default=str)
+            followers.setdefault(key, (dispatcher, []))[1].append(run)
+
+        separator = f"@@machinable-status-{random_str(12)}"
+        queries = []
+        with contextlib.ExitStack() as stack:
+            if Transport.get() is not self:
+                stack.enter_context(self)
+            for dispatcher, followed in followers.values():
+                query = dispatcher.on_status_query(followed)
+                if query:
+                    queries.append((dispatcher, followed, query))
+            command = "\n".join(
+                f"echo '{separator} {i}'\n(\n{query}\n)"
+                for i, (_, _, query) in enumerate(queries)
+            )
+            output = self.status(
+                [run.local_directory() for run in runs], command or None
+            )
+            answers = _split(output or "", separator)
+            for i, (dispatcher, followed, _) in enumerate(queries):
+                if i in answers:
+                    dispatcher.on_status(followed, answers[i])
+        statuses = []
+        for run in runs:
+            _write_through_updated_at(run)
+            statuses.append(run.status_snapshot())
+        return statuses
 
     def sync(self, record: Interface, *, status_only: bool = False) -> bool:
         """Bring the far side's copy of ``record``'s directory home."""
@@ -94,6 +173,23 @@ class Transport(Interface):
             if deadline is not None and time.monotonic() >= deadline:
                 return status
             time.sleep(interval)
+
+
+def _split(output: str, separator: str) -> dict[int, str]:
+    """The answers of each query in ``output``, by their position."""
+    answers: dict[int, list[str]] = {}
+    current = None
+    for line in output.splitlines():
+        if line.startswith(separator + " "):
+            try:
+                current = int(line[len(separator) + 1 :])
+            except ValueError:
+                current = None
+                continue
+            answers[current] = []
+        elif current is not None:
+            answers[current].append(line)
+    return {i: "\n".join(lines) for i, lines in answers.items()}
 
 
 def _read(path: str) -> bytes | None:
