@@ -1269,7 +1269,7 @@ class Index(Interface):
         like :meth:`ingest_directory`, plus the file import.
         """
         from machinable.errors import MachinableError
-        from machinable.format import read_id
+        from machinable.format import edge_ends, read_id
 
         header = read_id(directory)
         if header is None:
@@ -1303,7 +1303,7 @@ class Index(Interface):
                 shutil.rmtree(dst)
             file_importer(src, dst)
         for r in relations_data:
-            self.create_relation(r["name"], r["uuid"], r["related_uuid"])
+            self.create_relation(r["name"], *edge_ends(r, interface.uuid))
 
     def ingest_directory(
         self,
@@ -1333,7 +1333,7 @@ class Index(Interface):
         but the directory is not format-v1 (run ``machinable migrate``).
         """
         from machinable.errors import MachinableError
-        from machinable.format import read_id, read_updated_at_ns
+        from machinable.format import edge_ends, read_id, read_updated_at_ns
         from machinable.utils import is_machinable_directory
 
         if not is_machinable_directory(directory):
@@ -1387,7 +1387,7 @@ class Index(Interface):
             for r in load_file([directory, "related", "metadata.jsonl"], []):
                 # UUID-keyed edge; forward references to not-yet-ingested
                 # interfaces are tolerated and resolve at query time.
-                self.create_relation(r["name"], r["uuid"], r["related_uuid"])
+                self.create_relation(r["name"], *edge_ends(r, model.uuid))
 
         return model.uuid
 

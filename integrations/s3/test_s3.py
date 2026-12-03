@@ -307,6 +307,36 @@ def test_the_claim_operations_are_conditional_writes(bucket):
     assert storage.read_versioned(location)[0] == b"4"  # ty: ignore[not-subscriptable]
 
 
+def test_a_note_appended_between_a_pushs_read_and_write_survives(bucket, tmp_path):
+    from machinable.notes import NOTES_FILE, merge, note_line, parse
+
+    def line(text):
+        return (json.dumps(note_line(text, author="x")) + "\n").encode()
+
+    class Contended(S3):
+        appended = False
+
+        def read_versioned(self, location):
+            read = super().read_versioned(location)
+            if not self.appended:
+                # another writer's If-Match append lands after this read
+                self.appended = True
+                home = location.rpartition("/")[0]
+                self.write(home, NOTES_FILE, read[0] + line("B"))
+            return read
+
+    storage = Contended(bucket)
+    location = storage.root_uri() + "/record"
+    storage.write(location, NOTES_FILE, line("A"))
+    working = tmp_path / NOTES_FILE
+    working.write_bytes(line("C"))
+
+    assert storage._upload_notes(str(working), location)
+    home = storage.read_bytes(location, NOTES_FILE)
+    assert sorted(n["text"] for n in parse(home)) == ["A", "B", "C"]
+    assert merge(home, home) == home
+
+
 def test_a_credential_provider_is_asked_again_when_credentials_expire(bucket):
     import datetime
 

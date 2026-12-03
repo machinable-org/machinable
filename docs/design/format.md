@@ -88,6 +88,22 @@ readers deduplicate on `(name, uuid, related_uuid, fn)`, which makes the log a g
 set, so merging two copies of a record is a line union (git's `merge=union` driver is
 literally correct for it).
 
+A relation is written as one line in each end's log, and both lines name the ends the same
+way: `uuid` is the record that holds the forward relation (the user of a `uses` edge, the
+ancestor of a `derived` edge) and `related_uuid` its target. `fn` and `inverse` say which
+side the log's own record is on. For a record A that uses B:
+
+| Log | `uuid` | `related_uuid` | `fn` | `inverse` |
+|---|---|---|---|---|
+| A's | A | B | `uses` | `false` |
+| B's | A | B | `used_by` | `true` |
+
+So the log's own record is `uuid` on a forward line and `related_uuid` on an inverse one.
+machinable up to v5.2 wrote the line at the other end with its ends swapped (B's line above
+as `uuid: B, related_uuid: A`). A reader that knows whose log a line is in turns such a
+line round: when the log's own uuid is on the side the line's `inverse` does not put it,
+and on the other side instead, it reads `uuid` and `related_uuid` swapped.
+
 Earlier versions also wrote per-relation mirror files (`related/<fn>`, one related uuid
 per line) and, in some versions, `related/<id>/link` pointers (a symlink or, where
 symlinks are unavailable, a text file holding the path to the related record). These
@@ -115,7 +131,7 @@ A record may be *of* other records (a chart of runs, a verdict on them) so its p
 
 Anyone may append a note to any record (a finished run, a question) on any machine, in any language, without Python, as claim files are written. A writer appends one whole line in a single write and bumps `updated_at`, so the record reads as changed.
 
-A note is identified by `(at, author, text)`. A reader skips a line that is not a note, counts each note once, and orders them by `at`, ties in file order. Merging two copies is the union of their notes; a merge keeps each note's line as written, and a copy that has nothing new stays as it was. Like the edge log, git's `merge=union` driver is correct for it. machinable's own transfers merge rather than copy: a push merges the working copy's notes into the home's and the union comes back, a pull merges the home's into the working copy, and a transport bringing a record home keeps the notes it had. Two machines merging into one home at once may each write before seeing the other's note; each keeps its notes in its own copy and restores them at its next push.
+A note is identified by `(at, author, text)`. A reader skips a line that is not a note, counts each note once, and orders them by `at`, ties in file order. Merging two copies is the union of their notes; a merge keeps each note's line as written, and a copy that has nothing new stays as it was. Like the edge log, git's `merge=union` driver is correct for it. machinable's own transfers merge rather than copy: a push merges the working copy's notes into the home's and the union comes back, a pull merges the home's into the working copy, and a transport bringing a record home keeps the notes it had. A push writes the merge only over the home's copy it was made from (`If-Match` on that copy's version, or only if there is still none) and, when another writer came between, reads and merges again, a few times; a writer that appends to the home directly does the same. A home without conditional writes (a folder, a bucket with `conditional_writes: false`) is written whole, so two writers merging into it at once may each write before seeing the other's note; each keeps its notes in its own copy and restores them at its next push, as does a push that gave up after its attempts.
 
 The corpus (`notes.json`) gives files with their notes as a reader reads them, and copies with their merge.
 

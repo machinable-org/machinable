@@ -1,3 +1,4 @@
+import json
 import os
 
 import pytest
@@ -97,6 +98,74 @@ def test_interface_relate_after_materialization_writes_only_the_edge_log(
         assert os.listdir(x.local_directory("related")) == ["metadata.jsonl"]
     assert _edge_pairs(b, "uses") == [_pair(a, b)]
     assert _edge_pairs(a, "used_by") == [_pair(a, b)]
+
+
+def _edge_lines(interface, fn):
+    return {
+        (e["uuid"], e["related_uuid"], e["inverse"])
+        for e in _edge_log(interface)
+        if e["fn"] == fn
+    }
+
+
+def test_both_ends_of_an_edge_name_the_forward_side_first(tmp_storage):
+    """The corpus form: ``uuid`` is the user (the ancestor) in either end's log."""
+    from machinable.corpus import _store_records
+
+    a = Interface({"slot": "a"}).materialize()
+    b = Interface({"slot": "b"}, uses=a).materialize()
+    c = Interface({"slot": "c"}).materialize()
+    c.relate("uses", a)
+    assert _edge_lines(b, "uses") == {(b.uuid, a.uuid, False)}
+    assert _edge_lines(c, "uses") == {(c.uuid, a.uuid, False)}
+    assert _edge_lines(a, "used_by") == {
+        (b.uuid, a.uuid, True),
+        (c.uuid, a.uuid, True),
+    }
+    # related from the inverse side: the same lines
+    d = Interface({"slot": "d"}).materialize()
+    a.relate("used_by", d)
+    assert _edge_lines(d, "uses") == {(d.uuid, a.uuid, False)}
+    assert (d.uuid, a.uuid, True) in _edge_lines(a, "used_by")
+    child = b.derive().materialize()
+    assert _edge_lines(b, "derived") == {(b.uuid, child.uuid, False)}
+    assert _edge_lines(child, "ancestor") == {(b.uuid, child.uuid, True)}
+
+    # as the conformance corpus has them
+    user, used = _store_records()[:2]
+    assert {
+        (e["uuid"], e["related_uuid"], e["fn"], e["inverse"]) for e in user["edges"]
+    } == {(user["uuid"], used["uuid"], "uses", False)}
+    assert {
+        (e["uuid"], e["related_uuid"], e["fn"], e["inverse"]) for e in used["edges"]
+    } == {(user["uuid"], used["uuid"], "used_by", True)}
+
+
+def test_a_reindex_reads_edges_in_either_form_one_way_round(tmp_storage):
+    index = tmp_storage
+    rel = "Interface.Interface.using"
+    a = Interface({"slot": "a"}).materialize()
+    b = Interface({"slot": "b"}, uses=a).materialize()
+
+    def read():
+        index.reindex()
+        return (
+            [m.uuid for m in index.find_related(rel, b.uuid) or []],
+            [m.uuid for m in index.find_related(rel, a.uuid) or []],
+            [m.uuid for m in index.find_related(rel, a.uuid, inverse=True) or []],
+            [m.uuid for m in index.find_related(rel, b.uuid, inverse=True) or []],
+        )
+
+    expected = ([a.uuid], [], [b.uuid], [])
+    assert read() == expected
+
+    # a's line in the form machinable up to v5.2 wrote: its own uuid first
+    path = a.local_directory("related", "metadata.jsonl")
+    (line,) = load_file(path)
+    line.update(uuid=a.uuid, related_uuid=b.uuid)
+    with open(path, "w") as f:
+        f.write(json.dumps(line) + "\n")
+    assert read() == expected
 
 
 def test_interface_reads_stores_that_still_carry_relation_mirrors(tmp_storage):

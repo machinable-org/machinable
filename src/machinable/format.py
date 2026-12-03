@@ -102,3 +102,14 @@ def is_record_directory(directory: str) -> bool:
     return is_machinable_directory(directory) and os.path.isfile(
         os.path.join(directory, ID_FILENAME)
     )
+
+
+def edge_ends(edge: dict, own: str | None) -> tuple[str, str]:
+    """An edge-log line's ``(uuid, related_uuid)``, the forward side first."""
+    uuid, related = edge["uuid"], edge["related_uuid"]
+    if own is None or uuid == related:
+        return uuid, related
+    mine, other = (related, uuid) if edge.get("inverse") else (uuid, related)
+    if mine != own and other == own:
+        return related, uuid
+    return uuid, related

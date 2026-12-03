@@ -39,6 +39,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from machinable.errors import MachinableError
+from machinable.format import edge_ends, read_id
 from machinable.utils import random_str
 
 if TYPE_CHECKING:
@@ -610,6 +611,8 @@ def used_records(directory: str) -> set[str]:
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return used
+    header = read_id(directory)
+    own = header.get("uuid") if header is not None else None
     for line in lines:
         try:
             edge = json.loads(line)
@@ -619,9 +622,12 @@ def used_records(directory: str) -> set[str]:
             isinstance(edge, dict)
             and edge.get("fn") == "uses"
             and not edge.get("inverse")
+            and isinstance(edge.get("uuid"), str)
             and isinstance(edge.get("related_uuid"), str)
         ):
-            used.add(edge["related_uuid"])
+            user, related = edge_ends(edge, own)
+            if user == own or related != own:
+                used.add(related)
     return used
 
 

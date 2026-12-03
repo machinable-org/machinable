@@ -682,6 +682,13 @@ class BelongsToMany(Relation):
     multiple = True
 
 
+def _edge_ends(r: Relation, holder: Interface, other: Interface) -> tuple[str, str]:
+    """An edge's ``(uuid, related_uuid)`` in either end's log, forward side first."""
+    if r.inverse:
+        return cast(str, other.uuid), cast(str, holder.uuid)
+    return cast(str, holder.uuid), cast(str, other.uuid)
+
+
 def _relation(cls: type[Relation]) -> Any:
     def _wrapper(
         f: Callable | None = None,
@@ -2648,17 +2655,16 @@ class Interface(Jsonable):
         """Append one relation's edges to the edge log.
 
         Writes the forward edges to ``related/metadata.jsonl`` of this record and
-        the inverse side to each neighbour's. The edge log is authoritative for
-        reindex, so every persisted edge must go through here.
+        the inverse side to each neighbour's. Both lines name the edge's ends
+        the same way: ``uuid`` is the forward relation's holder (the user, the
+        ancestor), ``related_uuid`` its target. The edge log is authoritative
+        for reindex, so every persisted edge must go through here.
         """
         assert self.__relations__ is not None
         r = self.__relations__[k]
         # forward
         for u in v:
-            if r.inverse:
-                self._write_relation_meta(directory, r, u.uuid, self.uuid)
-            else:
-                self._write_relation_meta(directory, r, self.uuid, u.uuid)
+            self._write_relation_meta(directory, r, *_edge_ends(r, self, u))
         # inverse (never into a working copy: that folder is only read)
         for i in v:
             if getattr(i, "_working_copy", None) is not None:
@@ -2669,14 +2675,9 @@ class Interface(Jsonable):
                     for _ in i.__relations__.values()
                     if _.name == r.name and _ is not r
                 ][0]
-                if ir.inverse:
-                    self._write_relation_meta(
-                        i.local_directory(), ir, i.uuid, self.uuid
-                    )
-                else:
-                    self._write_relation_meta(
-                        i.local_directory(), ir, self.uuid, i.uuid
-                    )
+                self._write_relation_meta(
+                    i.local_directory(), ir, *_edge_ends(r, self, i)
+                )
             except Exception:
                 pass
 

@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+import warnings
 from collections.abc import Iterable, Iterator
 from typing import IO, TYPE_CHECKING, NamedTuple, Protocol, cast
 
@@ -75,6 +76,8 @@ CATALOG_LOOKBACK_NS = 60 * 10**9
 LAST_FILES = (RESULTS_FILENAME, "finished_at")
 UNLOGGED_FILES = ("heartbeat_at", "progress.json", UPDATED_AT_FILENAME)
 _LOCAL_SCHEMES = ("file://", "scratch://")
+# conditional writes of a record's notes before a push leaves them for the next
+NOTES_ATTEMPTS = 5
 _FETCHED: dict[str, set[str]] = {}
 
 
@@ -771,25 +774,48 @@ class Storage(Interface):
         """Merge the working copy's notes into the home's; whether the home changed.
 
         The home's copy may hold notes appended elsewhere: both copies end as
-        the union. Two machines merging at once may each write before seeing
-        the other's note; each keeps its notes in its working copy, so its
-        next push brings them back.
+        the union. The merge is written only over the copy it was made from
+        (``If-Match`` its version, or only if still absent), and made again
+        when another writer came between; a home without conditional writes
+        (no version) is written whole. Notes a contended push could not write
+        stay in the working copy, and its next push brings them.
         """
         local = _read_local(path)
         if local is None:
             return False
-        remote = self.read_bytes(location, NOTES_FILE)
-        merged = notes.merge(remote, local) if remote is not None else local
-        if merged != local:
-            # with any note appended here meanwhile
-            current = _read_local(path)
-            merged = notes.merge(merged, current)
-            if merged != current:
-                _write_local(os.path.dirname(path), NOTES_FILE, merged)
-        if merged == remote:
-            return False
-        self.write(location, NOTES_FILE, merged)
-        return True
+        target = self.join(location, NOTES_FILE)
+        conditional = self.exclusive_claims()
+        for _ in range(NOTES_ATTEMPTS):
+            if conditional:
+                read = self.read_versioned(target)
+                remote, version = read if read is not None else (None, None)
+            else:
+                remote, version = self.read_bytes(location, NOTES_FILE), None
+            merged = notes.merge(remote, local) if remote is not None else local
+            if merged != local:
+                # with any note appended here meanwhile
+                current = _read_local(path)
+                merged = notes.merge(merged, current)
+                if merged != current:
+                    _write_local(os.path.dirname(path), NOTES_FILE, merged)
+                local = merged
+            if merged == remote:
+                return False
+            if not conditional or (remote is not None and version is None):
+                self.write(location, NOTES_FILE, merged)
+                return True
+            if remote is None:
+                written = self.create_if_absent(target, merged)
+            else:
+                written = self.replace_if_unchanged(target, merged, cast(str, version))
+            if written:
+                return True
+        warnings.warn(
+            f"The notes at {target} kept changing while they were merged; "
+            "they stay in the working copy for the next push.",
+            stacklevel=2,
+        )
+        return False
 
     @staticmethod
     def _local_files(directory: str) -> builtins.list[str]:
