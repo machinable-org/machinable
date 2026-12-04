@@ -89,7 +89,12 @@ class S3(Storage):
         return uri is not None and (uri == root or uri.startswith(root + "/"))
 
     def _key(self, location: str, name: str = "") -> str:
-        relative = location[len(self.root_uri()) :].strip("/")
+        root = self.root_uri()
+        relative = (
+            location[len(root) :].strip("/")
+            if location == root or location.startswith(root + "/")
+            else location.strip("/")
+        )
         return "/".join(p for p in (relative, name) if p)
 
     def list(self, location: str, recursive: bool = True):
@@ -112,7 +117,17 @@ class S3(Storage):
         files = [(m["path"][len(base) :], m["size"], m["e_tag"]) for m in objects]
         return sorted(files + directories)
 
-    def read(self, location: str, name: str):
+    def exists(self, location: str, name: str = "") -> bool:
+        """HEAD an object: whether it exists in the bucket."""
+        import obstore
+
+        try:
+            obstore.head(self.store, self._key(location, name))
+        except FileNotFoundError:
+            return False
+        return True
+
+    def read(self, location: str, name: str = ""):
         """GET an object: bytes, or chunks for a large one; None if absent."""
         import obstore
 
