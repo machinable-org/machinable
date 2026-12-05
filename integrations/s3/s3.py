@@ -1,8 +1,9 @@
 """S3: records in an S3 or S3-compatible bucket (via obstore)."""
 
 from collections.abc import Callable
+import os
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from pydantic import BaseModel, Field
 
@@ -45,6 +46,33 @@ class S3(Storage):
         super().__init__(version=version)
         self._credential_provider = credential_provider
         self._store: Any = None
+
+    @classmethod
+    def from_url(
+        cls,
+        url: str,
+        *,
+        region: str | None = None,
+        endpoint: str | None = None,
+        credential_provider: Callable | None = None,
+    ) -> "S3":
+        """Build an ``S3`` storage from ``s3://bucket/prefix[?region=...]``."""
+        parsed = urlparse(url)
+        bare = url.split("?", 1)[0].rstrip("/")
+        query_region = (parse_qs(parsed.query).get("region") or [None])[0]
+        reg = (
+            region
+            or query_region
+            or os.environ.get("AWS_REGION")
+            or os.environ.get("AWS_DEFAULT_REGION")
+        )
+        ep = endpoint or os.environ.get("AWS_ENDPOINT_URL")
+        cfg: dict[str, Any] = {"url": bare}
+        if reg:
+            cfg["region"] = reg
+        if ep:
+            cfg["endpoint"] = ep
+        return cls(version=cfg, credential_provider=credential_provider)
 
     @property
     def id(self) -> str:
