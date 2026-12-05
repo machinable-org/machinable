@@ -70,7 +70,7 @@ dev = [
     "aiofiles>=23",
     "anywidget>=0.9",
     "pandas>=2.0",
-    "ty==0.0.59",
+    "ty==1.0.0",
 ]
 
 [tool.ty.src]
