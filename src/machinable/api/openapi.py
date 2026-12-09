@@ -39,14 +39,16 @@ use-case-agnostic.
   need it too (or `Sec-WebSocket-Protocol: bearer, <token>`, answered with
   `bearer`); a socket admitted by an OIDC token is closed with code 4401 when
   the token expires. `POST /v1/auth/token` trades the `api_token` for a
-  session token valid for at most an hour.
+  session token valid for at most an hour. `GET /v1/auth/admission` says
+  whom the server admits (methods, the OIDC rules in force, the identities
+  they can admit) and whom the caller was admitted as.
 - `X-Machinable-Source-Token`: the `source_token` for source writes, beside
   `Authorization`.
 
 ### Capability map
 `remote_call`, `binary_upload`, `binary_read`, `config_search`, `create_by_id`,
-`mutable_label`, `creator_attribution`, `multi_project`; see `/v1/protocol` for
-the surfaces that expose each.
+`mutable_label`, `creator_attribution`, `multi_project`, `admission_report`;
+see `/v1/protocol` for the surfaces that expose each.
 """
 
 API_TAGS = [
@@ -74,6 +76,12 @@ API_TAGS = [
         "description": (
             "Read/write/create/rename/delete interface source files (opt-in, "
             "token-gated; confined to the project base directory)."
+        ),
+    },
+    {
+        "name": "auth",
+        "description": (
+            "Session tokens for api_token holders, and whom the server admits."
         ),
     },
     {

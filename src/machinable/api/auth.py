@@ -323,6 +323,15 @@ class OIDCVerifier:
         azp = claims.get("azp")
         return len(audiences) < 2 or azp is None or azp in audiences
 
+    def rules_in_force(self) -> list[dict] | None:
+        rules = list(self.rules or [])
+        if self.rules_file is not None:
+            from_file = self.rules_file.get()
+            if from_file is None:
+                return None
+            rules += from_file
+        return rules
+
     def _rules_ok(self, claims: Mapping[str, Any]) -> bool:
         if self.rules is not None and not rules_pass(self.rules, claims):
             return False
@@ -382,6 +391,42 @@ class OIDCVerifier:
             claims=MappingProxyType(dict(claims)),
             expires_at=float(claims["exp"]),
         )
+
+
+def _set_pins(rules: list[dict], claim: str) -> set[str] | None:
+    pinned: set[str] | None = None
+    for rule in rules:
+        pins = _rule_pins(rule, claim)
+        if pins is not None:
+            pinned = pins if pinned is None else pinned & pins
+    return pinned
+
+
+def _rule_pins(rule: dict, claim: str) -> set[str] | None:
+    if "any_of" in rule:
+        union: set[str] = set()
+        for rule_set in rule["any_of"]:
+            pins = _set_pins(rule_set, claim)
+            if pins is None:
+                return None
+            union |= pins
+        return union
+    if rule["claim"] != claim:
+        return None
+    if "equals" in rule:
+        value = rule["equals"]
+        return {value} if isinstance(value, str) and value else set()
+    if "in" in rule:
+        return {v for v in rule["in"] if isinstance(v, str) and v}
+    if "present" in rule:
+        return None if rule["present"] else set()
+    # `contains` never passes on a string, and an identity is a string
+    return set()
+
+
+def pinned_identities(rules: list[dict], identity_claim: str) -> list[str] | None:
+    pins = _set_pins(rules, identity_claim)
+    return None if pins is None else sorted(pins)
 
 
 SESSION_PREFIX = "mst1"

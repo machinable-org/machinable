@@ -648,3 +648,185 @@ def test_cors_default_has_no_credentials(tmp_storage):
         response = client.get("/v1/health", headers=origin)
         assert response.headers["access-control-allow-origin"] == "http://app.example"
         assert response.headers["access-control-allow-credentials"] == "true"
+
+
+# ── whom the server admits ──────────────────────────────────────────────────────
+
+
+def _admission(client, headers=None, **params):
+    response = client.get("/v1/auth/admission", headers=headers or {}, params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_admission_open_server(tmp_storage):
+    from machinable.project import Project
+
+    app = create_app(project_dir=Project.get().path(), listen_host="0.0.0.0")
+    with TestClient(app) as client:
+        report = _admission(client)
+    assert report["role"] == "gateway"
+    assert report["anonymous"] is True and report["identities"] is None
+    assert [m["method"] for m in report["methods"]] == ["none"]
+    assert report["caller"] == {"method": "none", "identity": None, "expires_at": None}
+    assert report["listen"] == {"host": "0.0.0.0", "loopback": False}
+    assert report["workers"]["admission"] == "gateway_secret"
+    assert report["workers"]["host"] == "127.0.0.1"
+
+
+def test_admission_api_token_is_anonymous_and_secret_free(tmp_storage):
+    from machinable.project import Project
+
+    app = create_app(
+        project_dir=Project.get().path(),
+        api_token="tok-1f3a9",
+        source_token="src-7c2e4",
+        listen_host="127.0.0.1",
+    )
+    with TestClient(app) as client:
+        # an unauthenticated caller learns nothing
+        refused = client.get("/v1/auth/admission")
+        assert refused.status_code == 401
+        assert "methods" not in refused.json()
+        response = client.get("/v1/auth/admission", headers=bearer("tok-1f3a9"))
+        session = client.post("/v1/auth/token", headers=bearer("tok-1f3a9")).json()
+        by_session = _admission(client, bearer(session["token"]))
+    assert "tok-1f3a9" not in response.text and "src-7c2e4" not in response.text
+    report = response.json()
+    assert report["anonymous"] is True and report["identities"] is None
+    assert [m["method"] for m in report["methods"]] == ["api_token"]
+    assert report["caller"]["method"] == "token"
+    assert report["caller"]["identity"] is None
+    assert by_session["caller"]["method"] == "session"
+    assert report["listen"] == {"host": "127.0.0.1", "loopback": True}
+    assert "/widget-sdk.js" in report["public_paths"]
+
+
+def test_admission_oidc_pins_identities(tmp_storage, keys, idp):
+    rules = {
+        "rules": [
+            {"claim": "team", "equals": "311"},
+            {
+                "any_of": [
+                    [{"claim": "sub", "equals": "alice-id"}],
+                    [{"claim": "sub", "in": ["bob-id", 7]}],
+                ]
+            },
+        ]
+    }
+    with TestClient(_app(idp, oidc_rules=rules)) as client:
+        report = _admission(client, bearer(token(keys, team="311")))
+        refused = client.get(
+            "/v1/auth/admission", headers=bearer(token(keys, team="312"))
+        )
+    assert refused.status_code == 401
+    assert report["anonymous"] is False
+    assert report["identities"] == ["alice-id", "bob-id"]
+    (oidc,) = report["methods"]
+    assert oidc["method"] == "oidc" and oidc["identified"] is True
+    assert oidc["oidc"]["issuer"] == ISSUER
+    assert oidc["oidc"]["audiences"] == [AUDIENCE]
+    assert oidc["oidc"]["identity_claim"] == "sub"
+    assert oidc["oidc"]["rules"] == rules["rules"]
+    assert oidc["oidc"]["rules_file"] is False
+    assert report["caller"]["method"] == "oidc"
+    assert report["caller"]["identity"] == "alice-id"
+    assert report["caller"]["expires_at"] is not None
+
+
+def test_admission_oidc_unbounded_rules_and_api_token_beside(tmp_storage, keys, idp):
+    rules = [{"claim": "groups", "contains": "lab"}]
+    with TestClient(_app(idp, oidc_rules=rules)) as client:
+        report = _admission(client, bearer(token(keys, groups=["lab"])))
+    assert report["anonymous"] is False and report["identities"] is None
+    pinned = [{"claim": "sub", "equals": "alice-id"}]
+    app = _app(idp, oidc_rules=pinned, api_token="secret")
+    with TestClient(app) as client:
+        report = _admission(client, bearer(token(keys)))
+    # the shared token admits anyone holding it: no bound on who
+    assert report["anonymous"] is True and report["identities"] is None
+    assert [m["method"] for m in report["methods"]] == ["api_token", "oidc"]
+    assert report["methods"][1]["oidc"]["identities"] == ["alice-id"]
+
+
+def test_admission_reports_the_rules_file_in_force(tmp_storage, keys, idp, tmp_path):
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text(json.dumps([{"claim": "sub", "equals": "alice-id"}]))
+    app = _app(
+        idp,
+        oidc_rules=[{"claim": "iss", "present": True}],
+        oidc_rules_file=str(rules_file),
+        api_token="secret",
+    )
+    with TestClient(app) as client:
+        first = _admission(client, bearer(token(keys)))
+        oidc = first["methods"][1]["oidc"]
+        assert oidc["rules_file"] is True
+        assert oidc["rules"] == [
+            {"claim": "iss", "present": True},
+            {"claim": "sub", "equals": "alice-id"},
+        ]
+        assert oidc["identities"] == ["alice-id"]
+        rules_file.write_text(json.dumps([{"claim": "sub", "in": ["a", "b"]}]))
+        stamp = time.time_ns() + 10**9
+        os.utime(rules_file, ns=(stamp, stamp))
+        oidc = _admission(client, bearer("secret"))["methods"][1]["oidc"]
+        assert oidc["identities"] == ["a", "b"]
+        # a broken file refuses every token: nobody is admitted by OIDC
+        rules_file.write_text("{not json")
+        stamp += 10**9
+        os.utime(rules_file, ns=(stamp, stamp))
+        oidc = _admission(client, bearer("secret"))["methods"][1]["oidc"]
+        assert oidc["rules"] is None and oidc["identities"] == []
+
+
+def test_admission_is_answered_by_the_gateway(tmp_storage, keys, idp):
+    # a request naming another interpreter is not routed to a worker
+    with TestClient(_app(idp)) as client:
+        report = _admission(client, bearer(token(keys)), python="/not/allowed/python")
+    assert report["role"] == "gateway"
+
+
+def test_admission_on_a_worker(tmp_storage):
+    from machinable.api.auth import WORKER_SECRET_HEADER
+    from machinable.project import Project
+
+    app = create_app(project_dir=Project.get().path(), worker_secret="ws-5b81d")
+    with TestClient(app) as client:
+        assert client.get("/v1/auth/admission").status_code == 401
+        response = client.get(
+            "/v1/auth/admission", headers={WORKER_SECRET_HEADER: "ws-5b81d"}
+        )
+    assert "ws-5b81d" not in response.text
+    report = response.json()
+    assert report["role"] == "worker" and report["workers"] is None
+    assert [m["method"] for m in report["methods"]] == ["gateway_secret"]
+    assert report["anonymous"] is True and report["identities"] is None
+
+
+def test_pinned_identities():
+    from machinable.api.auth import pinned_identities
+
+    def pins(rules, claim="sub"):
+        return pinned_identities(parse_rules(rules), claim)
+
+    assert pins([]) is None
+    assert pins([{"claim": "sub", "present": True}]) is None
+    assert pins([{"claim": "sub", "present": False}]) == []
+    assert pins([{"claim": "sub", "equals": 7}]) == []
+    assert pins([{"claim": "sub", "contains": "a"}]) == []
+    assert pins([{"claim": "email", "equals": "a@x"}]) is None
+    assert pins([{"claim": "email", "equals": "a@x"}], "email") == ["a@x"]
+    both = [{"claim": "sub", "in": ["a", "b"]}, {"claim": "sub", "in": ["b", "c"]}]
+    assert pins(both) == ["b"]
+    # one unbounded branch leaves the any_of unbounded
+    loose = [
+        {
+            "any_of": [
+                [{"claim": "sub", "equals": "a"}],
+                [{"claim": "groups", "contains": "admin"}],
+            ]
+        }
+    ]
+    assert pins(loose) is None
+    assert pins([{"any_of": []}]) == []

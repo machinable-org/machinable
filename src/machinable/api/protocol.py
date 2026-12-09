@@ -547,6 +547,11 @@ def build_protocol() -> ProtocolDoc:
                 surfaces=["X-Machinable-Project", "X-Machinable-Python"],
             ),
             Capability(
+                name="admission_report",
+                summary="Whom the server admits: methods, OIDC rules, identities.",
+                surfaces=["GET /v1/auth/admission"],
+            ),
+            Capability(
                 name="source_edit",
                 summary="Read/write/create/rename interface source (token-gated).",
                 surfaces=[

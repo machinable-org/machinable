@@ -140,6 +140,32 @@ WebSocket upgrades need the token too (native clients set the `Authorization` he
 
 Everything a signed request creates is attributed (`created_by`) to its verified identity claim, and `X-Machinable-User` is ignored. Interfaces can read the token's verified claims during the request as the read-only `Project.get().claims`.
 
+### Who a server admits
+
+`GET /v1/auth/admission` tells an admitted client whom the server admits as it is configured right now, so a client can check that only it gets in before it trusts the server with a secret. It needs the same auth as every other route and holds no token or secret. The gateway answers it itself, whatever project or interpreter the request names.
+
+```json
+{ "role": "gateway",
+  "anonymous": false,
+  "identities": ["3950…196"],
+  "methods": [ { "method": "oidc", "identified": true,
+                 "oidc": { "issuer": "https://id.example.org/realms/lab", "audiences": ["machinable"],
+                           "identity_claim": "sub", "algorithms": ["RS256", "ES256", "EdDSA"],
+                           "rules": [ { "claim": "sub", "equals": "3950…196" } ],
+                           "rules_file": true, "identities": ["3950…196"] } } ],
+  "caller": { "method": "oidc", "identity": "3950…196", "expires_at": 1765300000 },
+  "public_paths": ["/docs", "/openapi.json", "/redoc", "/widget", "/widget-sdk.css", "/widget-sdk.js"],
+  "listen": { "host": "0.0.0.0", "loopback": false },
+  "os_user": "machinable",
+  "workers": { "host": "127.0.0.1", "admission": "gateway_secret", "running": 1 } }
+```
+
+- `methods` lists every live way in: `none` (no `api_token` or `oidc_issuer`: anyone reaching the port), `api_token` (anyone holding the shared token, or a session token minted from it), `oidc`, and `gateway_secret` on a worker.
+- `anonymous` is true when a caller can get in without a verified identity, which is so with `none` and with an `api_token`.
+- `rules` are the rules in force (inline, then the rules file's, read now); `null` when the rules file is missing or invalid, which refuses every OIDC token.
+- `identities` is every identity that can be admitted, read from rules on the identity claim (`equals`, `in`, through `any_of`); `null` when that is unbounded (anonymous admission, or a rule on another claim such as a group decides). A client that wants to be alone checks `anonymous` is false and `identities` names only itself.
+- `caller` is whom this request was admitted as. Workers listen on loopback and admit only their gateway's secret, under the server's OS user (`os_user`); anyone with that OS account reaches them, and the server, around the gateway.
+
 ## What it exposes
 
 | Family | Examples | Purpose |

@@ -118,6 +118,7 @@ def create_app(
     oidc_leeway: float = 60,
     oidc_fetch: Callable[[str], Any] | None = None,
     worker_secret: str | None = None,
+    listen_host: str | None = None,
 ) -> FastAPI:
     """The API application.
 
@@ -189,17 +190,22 @@ def create_app(
     app.state.oidc = verifier
     # short-lived tokens minted for api_token holders (POST /v1/auth/token)
     app.state.sessions = None
+    # what GET /v1/auth/admission reports
+    app.state.worker_secret = bool(worker_secret)
+    app.state.listen_host = listen_host
+    app.state.public_paths = set()
     if api_token or verifier is not None:
         from machinable.api.auth import AuthMiddleware, SessionTokens
         from machinable.api.routes.assets import PUBLIC_PATHS
 
         app.state.sessions = SessionTokens() if api_token else None
+        app.state.public_paths = {"/docs", "/openapi.json", "/redoc"} | PUBLIC_PATHS
         app.add_middleware(
             AuthMiddleware,
             api_token=api_token,
             verifier=verifier,
             sessions=app.state.sessions,
-            public_paths={"/docs", "/openapi.json", "/redoc"} | PUBLIC_PATHS,
+            public_paths=app.state.public_paths,
         )
 
     if allow_origins is None:

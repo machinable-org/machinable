@@ -331,6 +331,7 @@ class Server(Widget):
             oidc_identity_claim=self.config.oidc_identity_claim,
             oidc_algorithms=_plain(self.config.oidc_algorithms),
             oidc_leeway=self.config.oidc_leeway,
+            listen_host=self.config.host,
         )
 
     # ── background serving (kernel-embedded / programmatic) ────────────────────

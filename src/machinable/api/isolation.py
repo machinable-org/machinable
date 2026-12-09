@@ -107,6 +107,7 @@ _WS_HANDSHAKE = {
     "user-agent",
 }
 WORKER_AMBIENT_ENV = "MACHINABLE_WORKER_AMBIENT_CONNECTIONS"
+GATEWAY_PATHS = frozenset({"/v1/auth/admission"})
 
 
 def forwarded_headers(
@@ -558,7 +559,7 @@ class IsolationMiddleware:
 
     async def __call__(self, scope, receive, send) -> None:
         kind = scope["type"]
-        if kind not in ("http", "websocket"):
+        if kind not in ("http", "websocket") or scope.get("path") in GATEWAY_PATHS:
             await self.app(scope, receive, send)
             return
         from fastapi import HTTPException
